@@ -125,7 +125,7 @@ describe('UploadsService', () => {
     hlsMasterKey: jest.Mock;
     hlsRenditionKeyPrefix: jest.Mock;
     videoKeyPrefix: jest.Mock;
-    subtitleSourcePrefix: jest.Mock;
+    legacySubtitleSourcePrefix: jest.Mock;
     videoReplaceStagingPrefix: jest.Mock;
     videoReplaceStagingKey: jest.Mock;
   };
@@ -134,6 +134,7 @@ describe('UploadsService', () => {
     objectExists: jest.Mock;
     uploadFile: jest.Mock;
     uploadBuffer: jest.Mock;
+    syncFreeMovieMaster: jest.Mock;
     listKeys: jest.Mock;
     listObjects: jest.Mock;
     copyObject: jest.Mock;
@@ -206,7 +207,7 @@ describe('UploadsService', () => {
     storageService = {
       root: '/storage',
       videoKeyPrefix: jest.fn((movieId: string) => `videos/${movieId}`),
-      subtitleSourcePrefix: jest.fn(
+      legacySubtitleSourcePrefix: jest.fn(
         (movieId: string) => `subtitles/${movieId}`,
       ),
       videoReplaceStagingPrefix: jest.fn(
@@ -245,6 +246,7 @@ describe('UploadsService', () => {
       downloadFile: jest.fn().mockResolvedValue(undefined),
       objectExists: jest.fn().mockResolvedValue(true),
       uploadFile: jest.fn().mockResolvedValue(undefined),
+      syncFreeMovieMaster: jest.fn().mockResolvedValue(true),
       uploadBuffer: jest.fn().mockResolvedValue(undefined),
       listKeys: jest.fn().mockResolvedValue([]),
       listObjects: jest.fn().mockResolvedValue([]),
@@ -283,7 +285,7 @@ describe('UploadsService', () => {
       resolve: jest.fn().mockReturnValue({
         buildKey: (resourceId: string, relativePath: string) =>
           relativePath.startsWith('subtitles/')
-            ? `subtitles/${resourceId}/${relativePath.slice('subtitles/'.length)}`
+            ? `videos/${resourceId}/subtitles/${relativePath.slice('subtitles/'.length)}`
             : `videos/${resourceId}/${relativePath}`,
       }),
       // The real budget is proven in resource-upload-type.registry.spec.ts;
@@ -737,7 +739,7 @@ describe('UploadsService', () => {
           expect.objectContaining({
             metadata: expect.objectContaining({
               seriesId: 'series-9',
-              key: 'subtitles/movie-1/english.vtt',
+              key: 'videos/movie-1/subtitles/english.vtt',
             }),
           }),
         );
@@ -1209,17 +1211,50 @@ describe('UploadsService', () => {
       );
     });
 
-    it('reports a missing original whatever container the operator used', async () => {
+    it('rejects a standalone movie bundle whose only rendition is above 480p', async () => {
       await expect(
         service.finalizeExternalUpload(
           'movie-1',
-          { relativePaths: ['hls/master.m3u8', 'hls/720p/index.m3u8'] },
+          { relativePaths: ['hls/master.m3u8', 'hls/1080p/index.m3u8'] },
           ACTOR,
         ),
-      ).rejects.toThrow('original.<ext> is missing from the bundle root');
+      ).rejects.toThrow('A movie bundle must include a playable 480p or lower rendition');
+      expect(videosService.create).not.toHaveBeenCalled();
     });
 
-    it('looks a subtitle source up where it was actually uploaded — subtitles/<movieId>/<filename>', async () => {
+    it('finalizes an HLS-only bundle and registers both SRT subtitle tracks', async () => {
+      videosService.findLatestForMovie.mockResolvedValue(null);
+      await service.finalizeExternalUpload(
+        'movie-1',
+        {
+          relativePaths: [
+            'hls/master.m3u8',
+            'hls/480p/index.m3u8',
+            'subtitles/English.srt',
+            'subtitles/burmese.srt',
+          ],
+        },
+        ACTOR,
+      );
+
+      expect(videosService.create).toHaveBeenCalledWith({
+        movieId: 'movie-1',
+        originalFilename: null,
+        originalPath: null,
+      });
+      expect(minioService.objectExists).not.toHaveBeenCalledWith(
+        'videos/movie-1/original.mp4',
+      );
+      expect(subtitlesService.createFromExistingKey.mock.calls.map(([input]) => [
+        input.language,
+        input.objectKey,
+      ])).toEqual([
+        ['en', 'videos/movie-1/subtitles/English.srt'],
+        ['my', 'videos/movie-1/subtitles/burmese.srt'],
+      ]);
+    });
+
+    it('looks a subtitle source up under the movie video prefix', async () => {
       videosService.findLatestForMovie.mockResolvedValue(null);
       await service.finalizeExternalUpload(
         'movie-1',
@@ -1227,7 +1262,7 @@ describe('UploadsService', () => {
           relativePaths: [
             'original.mp4',
             'hls/master.m3u8',
-            'hls/720p/index.m3u8',
+            'hls/480p/index.m3u8',
             'subtitles/english.vtt',
           ],
         },
@@ -1235,10 +1270,10 @@ describe('UploadsService', () => {
       );
 
       expect(minioService.objectExists).toHaveBeenCalledWith(
-        'subtitles/movie-1/english.vtt',
+        'videos/movie-1/subtitles/english.vtt',
       );
       expect(minioService.objectExists).not.toHaveBeenCalledWith(
-        'videos/movie-1/subtitles/english.vtt',
+        'subtitles/movie-1/english.vtt',
       );
     });
   });
@@ -1332,6 +1367,10 @@ describe('UploadsService', () => {
           ACTOR,
         );
 
+        expect(minioService.syncFreeMovieMaster).toHaveBeenCalledWith('videos/movie-1/hls/master.m3u8');
+        expect(minioService.syncFreeMovieMaster.mock.invocationCallOrder[0]).toBeLessThan(
+          videosService.markReady.mock.invocationCallOrder[0],
+        );
         expect(videosService.create).toHaveBeenCalledWith({
           movieId: 'movie-1',
           originalFilename: 'original.mp4',
@@ -1391,7 +1430,7 @@ describe('UploadsService', () => {
           relativePaths: [
             'original.mp4',
             'hls/master.m3u8',
-            'hls/720p/index.m3u8',
+            'hls/480p/index.m3u8',
             'hls/weird-name/index.m3u8',
           ],
         },
@@ -1403,8 +1442,8 @@ describe('UploadsService', () => {
         expect.objectContaining({
           renditions: [
             {
-              resolution: '720p',
-              playlistPath: 'videos/movie-1/hls/720p/index.m3u8',
+              resolution: '480p',
+              playlistPath: 'videos/movie-1/hls/480p/index.m3u8',
             },
           ],
         }),
@@ -1423,7 +1462,7 @@ describe('UploadsService', () => {
           language: 'en',
           label: 'English',
           format: 'VTT',
-          objectKey: 'subtitles/movie-1/english.vtt',
+          objectKey: 'videos/movie-1/subtitles/english.vtt',
         },
         { publish: false },
       );
@@ -1433,7 +1472,7 @@ describe('UploadsService', () => {
           language: 'my',
           label: 'Myanmar',
           format: 'VTT',
-          objectKey: 'subtitles/movie-1/myanmar.vtt',
+          objectKey: 'videos/movie-1/subtitles/myanmar.vtt',
         },
         { publish: false },
       );
@@ -1457,7 +1496,7 @@ describe('UploadsService', () => {
           relativePaths: [
             'original.mp4',
             'hls/master.m3u8',
-            'hls/720p/index.m3u8',
+            'hls/480p/index.m3u8',
           ],
         },
         ACTOR,
@@ -1479,7 +1518,7 @@ describe('UploadsService', () => {
             relativePaths: [
               'original.mkv',
               'hls/master.m3u8',
-              'hls/720p/index.m3u8',
+              'hls/480p/index.m3u8',
             ],
           },
           ACTOR,
@@ -1527,7 +1566,7 @@ describe('UploadsService', () => {
           relativePaths: [
             'original.mp4',
             'hls/master.m3u8',
-            'hls/720p/index.m3u8',
+            'hls/480p/index.m3u8',
           ],
         },
         ACTOR,
@@ -2687,6 +2726,31 @@ describe('UploadsService', () => {
           });
         });
 
+        it('replaces an archived video with an HLS-only bundle', async () => {
+          const relativePaths = replacePaths.filter((path) => path !== 'original.mkv');
+          stageFiles(relativePaths);
+
+          await expect(
+            service.finalizeReplace('movie-1', { relativePaths }, ACTOR),
+          ).resolves.toMatchObject({ status: VideoStatus.READY });
+
+          expect(minioService.syncFreeMovieMaster).toHaveBeenCalledWith(NEW_MASTER);
+          expect(minioService.syncFreeMovieMaster.mock.invocationCallOrder[0]).toBeLessThan(
+            prisma.video.update.mock.invocationCallOrder[0],
+          );
+          expect(prisma.video.update).toHaveBeenCalledWith(
+            expect.objectContaining({
+              data: expect.objectContaining({
+                originalFilename: null,
+                originalPath: null,
+              }),
+            }),
+          );
+          expect(minioService.deleteKeys).toHaveBeenCalledWith(
+            expect.arrayContaining(['videos/movie-1/original.mp4']),
+          );
+        });
+
         it('copies the staged master.m3u8 as it was uploaded — a server-side CopyObject, never a rewrite or a re-order', async () => {
           await service.finalizeReplace('movie-1', dto, ACTOR);
 
@@ -2737,7 +2801,7 @@ describe('UploadsService', () => {
           ]);
           expect(copies).toContainEqual([
             'temp/video-replace/movie-1/subtitles/english.vtt',
-            'subtitles/movie-1/english.vtt',
+            'videos/movie-1/subtitles/english.vtt',
           ]);
           // Not one HLS object lands on the un-versioned keys the old
           // package (and the cache) still hold.
@@ -2797,7 +2861,7 @@ describe('UploadsService', () => {
                   'videos/movie-1/hls/master.m3u8',
                 ]
               : prefix === 'subtitles/movie-1/'
-                ? ['subtitles/movie-1/english.vtt']
+                ? ['videos/movie-1/subtitles/english.vtt']
                 : [],
           );
 
@@ -2925,7 +2989,7 @@ describe('UploadsService', () => {
               language: 'en',
               label: 'English',
               format: 'VTT',
-              objectKey: 'subtitles/movie-1/english.vtt',
+              objectKey: 'videos/movie-1/subtitles/english.vtt',
             },
             { publish: false },
           );

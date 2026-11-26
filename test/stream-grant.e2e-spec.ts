@@ -7,6 +7,7 @@ import type { App } from 'supertest/types';
 import { randomUUID } from 'node:crypto';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { MinioService } from '../src/common/storage/minio.service';
 import {
   AccessType,
   BookStatus,
@@ -27,6 +28,7 @@ interface Envelope<T> {
 
 interface StreamInfo {
   playlistUrl: string;
+  maxVideoHeight: 480 | 1080;
   subtitles: { id: string; url: string }[];
 }
 
@@ -40,8 +42,8 @@ interface PageItem {
  * real subscription check) against the isolated e2e database. What is
  * proven here is that a subscribed member's stream response carries ONLY
  * signed `/s/<expires>/<sig>/` playback URLs — the cache server refuses
- * anything else — that an unsubscribed member still gets the 403, and that
- * book pages come back signed the same way. Guest -> 401 is already covered
+ * anything else. A free member receives a capped movie link, and book pages
+ * come back signed the same way. Guest -> 401 is already covered
  * by guest-catalog.e2e-spec.ts.
  */
 describe('Stream grant (e2e)', () => {
@@ -336,9 +338,10 @@ describe('Stream grant (e2e)', () => {
       const body = res.body as Envelope<StreamInfo>;
       expect(body.data.playlistUrl).toMatch(
         new RegExp(
-          `/s/\\d+/[\\w-]+/movies/videos/${movieId}/hls/master\\.m3u8$`,
+          `/s/\\d+/[\\w-]+/1080p/movies/videos/${movieId}/hls/master\\.m3u8$`,
         ),
       );
+      expect(body.data.maxVideoHeight).toBe(1080);
       expect(body.data.subtitles).toHaveLength(2);
       const byId = new Map(body.data.subtitles.map((s) => [s.id, s.url]));
       expect(byId.get(subtitleId)).toMatch(
@@ -355,15 +358,20 @@ describe('Stream grant (e2e)', () => {
       expect(text).not.toMatch(/:\/\/[^/"]+\/movies\//);
     });
 
-    it('unsubscribed USER: 403 with the existing message', async () => {
-      const res = await api()
-        .get(`/api/videos/${movieId}/stream`)
-        .set('Authorization', `Bearer ${unsubscribedToken}`)
-        .expect(403);
-
-      expect(JSON.stringify(res.body)).toContain(
-        'An active subscription is required to start streaming',
-      );
+    it('unsubscribed USER: 200 with a capped playlist on a movie with a legacy Premium flag', async () => {
+      const exists = jest.spyOn(app.get(MinioService), 'objectExists').mockResolvedValue(true);
+      try {
+        const res = await api()
+          .get(`/api/videos/${movieId}/stream`)
+          .set('Authorization', `Bearer ${unsubscribedToken}`)
+          .expect(200);
+        const body = res.body as Envelope<StreamInfo>;
+        expect(body.data.maxVideoHeight).toBe(480);
+        expect(body.data.playlistUrl).toContain('/480p/movies/');
+        expect(body.data.playlistUrl).toContain('master-480p.m3u8');
+      } finally {
+        exists.mockRestore();
+      }
     });
 
     it('guest: 401', async () => {
@@ -397,7 +405,7 @@ describe('Stream grant (e2e)', () => {
 
       const body = res.body as Envelope<StreamInfo>;
       expect(body.data.playlistUrl).toMatch(
-        new RegExp(`/s/\\d+/[\\w-]+/movies/videos/${id()}/hls/master\\.m3u8$`),
+        new RegExp(`/s/\\d+/[\\w-]+/1080p/movies/videos/${id()}/hls/master\\.m3u8$`),
       );
     });
   });

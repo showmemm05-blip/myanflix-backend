@@ -677,16 +677,10 @@ export class SeriesService {
     const failedObjects: string[] = [];
 
     for (const episode of series.episodes) {
-      // An episode IS a Movie row, so its bytes sit under its OWN id in the
-      // same two prefixes MoviesService.remove sweeps: videos/<episodeId>/
-      // for the original and the whole generated HLS package, and
-      // subtitles/<episodeId>/ for every uploaded subtitle source. Both are
-      // id-keyed and unshareable by construction, so neither needs a guard —
-      // and there is no per-subtitle loop any more, because sources are no
-      // longer split across two namespaces that could overlap.
+      // An episode owns the same movie tree and legacy subtitle prefix as a standalone movie.
       for (const prefix of [
         `${this.storageService.videoKeyPrefix(episode.id)}/`,
-        `${this.storageService.subtitleSourcePrefix(episode.id)}/`,
+        `${this.storageService.legacySubtitleSourcePrefix(episode.id)}/`,
       ]) {
         try {
           await this.minioService.deleteByPrefix(prefix);

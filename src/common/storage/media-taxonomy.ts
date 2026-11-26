@@ -16,7 +16,7 @@
  *   source (uploaded, never served to a player, never signable)
  *     videos/<movieId>/original.<ext>
  *     audio/<audioId>/original.<ext>          (reserved)
- *     subtitles/<movieId>/<name>.<ext>        (signable — see below)
+ *     videos/<movieId>/subtitles/<name>.<ext>        (signable — see below)
  *     documents/books/<b>/<e>/<c>/original.pdf
  *
  *   generated (produced by us, served through the cache under a signed scope)
@@ -265,12 +265,12 @@ export const MEDIA_CLASSES: readonly MediaClass[] = [
   },
   {
     id: 'subtitleSource',
-    prefix: 'subtitles/<movieId>/',
+    prefix: 'videos/<movieId>/subtitles/',
     status: 'active',
     visibility: 'signed',
     scopePattern: {
-      key: `subtitles/${UUID}`,
-      nginx: `subtitles/${NGINX_UUID}`,
+      key: `videos/${UUID}/subtitles`,
+      nginx: `videos/${NGINX_UUID}/subtitles`,
     },
     retention: PERMANENT,
     archivable: false,
@@ -283,6 +283,22 @@ export const MEDIA_CLASSES: readonly MediaClass[] = [
       "<subtitleId><ext>; the bulk bundle keeps the operator's own filename. " +
       'Denied unsigned; signable only so the stream response’s existing ' +
       'subtitles[].url field can stay a working link.',
+  },
+  {
+    id: 'legacySubtitleSource',
+    prefix: 'subtitles/<movieId>/',
+    status: 'active',
+    visibility: 'signed',
+    scopePattern: {
+      key: `subtitles/${UUID}`,
+      nginx: `subtitles/${NGINX_UUID}`,
+    },
+    retention: PERMANENT,
+    archivable: false,
+    localScratchRoot: null,
+    holds:
+      'Legacy uploaded subtitle originals. Kept readable while existing titles ' +
+      'move to videos/<movieId>/subtitles/. New uploads use the movie prefix.',
   },
   {
     id: 'bookDocument',
@@ -393,7 +409,7 @@ export const MEDIA_CLASSES: readonly MediaClass[] = [
       'out: hls/** into a fresh videos/<movieId>/hls/v-<tag>/ package (never ' +
       'over the old keys, which the cache servers hold for 7 days), the ' +
       'original to videos/<movieId>/ and the subtitle sources to ' +
-      'subtitles/<movieId>/. Never served, never ' +
+      'videos/<movieId>/subtitles/. Never served, never ' +
       'signable: the cache denies /movies/temp/ unconditionally in BOTH ' +
       'legacy modes and scopeForKey refuses it, so the old video keeps ' +
       'playing from its final keys until the swap — a half-uploaded bundle ' +

@@ -265,7 +265,7 @@ describe('MinioService.signedPlaybackUrl', () => {
   const SECRET = 'unit-test-stream-signing-secret-0123456789';
   const MOVIE_ID = 'f41b5f3d-cadf-40ab-b789-4192ee772a5e';
   const masterKey = `videos/${MOVIE_ID}/hls/master.m3u8`;
-  const SIGNED = /^(https?:\/\/[^/]+)\/s\/(\d+)\/([\w-]+)\/movies\/(.+)$/;
+  const SIGNED = /^(https?:\/\/[^/]+)\/s\/(\d+)\/([\w-]+)\/(?:480p|1080p)\/movies\/(.+)$/;
 
   const buildService = async (
     overrides: Record<string, string>,
@@ -304,7 +304,7 @@ describe('MinioService.signedPlaybackUrl', () => {
     expect(base).toBe('http://192.168.1.5:8080');
     expect(key).toBe(masterKey);
     expect(signature).toBe(
-      signScope(`videos/${MOVIE_ID}/hls`, Number(expires), SECRET),
+      signScope(`videos/${MOVIE_ID}/hls:1080p`, Number(expires), SECRET),
     );
   });
 
@@ -319,7 +319,7 @@ describe('MinioService.signedPlaybackUrl', () => {
 
     expect(url).toMatch(
       new RegExp(
-        `^http://213\\.111\\.155\\.181:8080/s/\\d+/[\\w-]+/movies/${masterKey}$`,
+        `^http://213\\.111\\.155\\.181:8080/s/\\d+/[\\w-]+/1080p/movies/${masterKey}$`,
       ),
     );
   });
@@ -360,6 +360,37 @@ describe('MinioService.signedPlaybackUrl', () => {
     // Same expiry, same signature — only the key differs.
     expect(segment[2]).toBe(master[2]);
     expect(segment[3]).toBe(master[3]);
+  });
+
+  it('signs Free and Premium for distinct scopes and bounds a Premium link to the subscription expiry', async () => {
+    const service = await buildService({});
+    const expiresAt = new Date(Date.now() + 45_000);
+    const freeUrl = service.signedPlaybackUrl(masterKey, { tier: '480p' });
+    const premiumUrl = service.signedPlaybackUrl(masterKey, { tier: '1080p', expiresAt });
+    const free = SIGNED.exec(freeUrl)!;
+    const premium = SIGNED.exec(premiumUrl)!;
+    expect(freeUrl).toContain('/480p/movies/');
+    expect(premiumUrl).toContain('/1080p/movies/');
+    expect(free[3]).toBe(signScope(`videos/${MOVIE_ID}/hls:480p`, Number(free[2]), SECRET));
+    expect(Number(premium[2])).toBe(Math.floor(expiresAt.getTime() / 1000));
+  });
+
+  it('updates the limited master again if a concurrent subtitle edit changes the canonical one', async () => {
+    const service = await buildService({});
+    const cappedKey = `videos/${MOVIE_ID}/hls/master-480p.m3u8`;
+    const first = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000\n480p/index.m3u8\n';
+    const latest = first.replace(
+      '#EXT-X-STREAM-INF:',
+      '#EXT-X-MEDIA:TYPE=SUBTITLES,URI="subs/english.m3u8"\n#EXT-X-STREAM-INF:',
+    );
+    jest.spyOn(service, 'readText').mockResolvedValue(latest);
+    const writes = jest.spyOn(service, 'uploadBuffer').mockResolvedValue(undefined);
+
+    await expect(service.syncFreeMovieMaster(masterKey, first)).resolves.toBe(true);
+    expect(writes.mock.calls).toEqual([
+      [cappedKey, Buffer.from(first)],
+      [cappedKey, Buffer.from(latest)],
+    ]);
   });
 
   it('refuses an image key — images stay on the plain, public URL', async () => {
@@ -841,7 +872,7 @@ describe('MinioService object helpers', () => {
         const url = service.signedPlaybackUrl(masterKey);
         const path = service.signedPlaybackPath(masterKey);
         expect(path).toMatch(
-          new RegExp(`^/s/\\d+/[\\w-]+/movies/${masterKey}$`),
+          new RegExp(`^/s/\\d+/[\\w-]+/1080p/movies/${masterKey}$`),
         );
         expect(url).toBe(`http://192.168.1.5:8080${path}`);
         expect(service.playbackBaseUrl()).toBe('http://192.168.1.5:8080');

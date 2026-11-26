@@ -205,11 +205,11 @@ export class ProcessingService {
       }
 
       const masterPath = join(hlsDir, 'master.m3u8');
-      await writeFile(masterPath, buildMasterPlaylist(variantEntries), 'utf-8');
-      await this.minioService.uploadFile(
-        this.storageService.hlsMasterKey(movieId),
-        masterPath,
-      );
+      const master = buildMasterPlaylist(variantEntries);
+      const masterKey = this.storageService.hlsMasterKey(movieId);
+      await writeFile(masterPath, master, 'utf-8');
+      await this.minioService.uploadFile(masterKey, masterPath);
+      await this.minioService.syncFreeMovieMaster(masterKey, master);
 
       // Everything this movie needs — the original and every rendition —
       // is on the storage server now. Both local copies were only ever

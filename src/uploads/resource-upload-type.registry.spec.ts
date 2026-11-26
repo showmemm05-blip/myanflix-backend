@@ -80,21 +80,21 @@ describe('ResourceUploadTypeRegistry', () => {
     });
 
     it(
-      'routes an uploaded subtitle SOURCE out of videos/ and into subtitles/<movieId>/ — ' +
+      'routes an uploaded subtitle source under videos/<movieId>/subtitles/ — ' +
         "keeping the operator's own filename, which is how they identify the track",
       () => {
         expect(key('subtitles/english.vtt')).toBe(
-          'subtitles/movie-1/english.vtt',
+          'videos/movie-1/subtitles/english.vtt',
         );
         expect(key('subtitles/myanmar.srt')).toBe(
-          'subtitles/movie-1/myanmar.srt',
+          'videos/movie-1/subtitles/myanmar.srt',
         );
       },
     );
 
     it('flattens a nested subtitle path to its basename so the prefix stays exactly one level deep', () => {
       expect(key('subtitles/final/english.vtt')).toBe(
-        'subtitles/movie-1/english.vtt',
+        'videos/movie-1/subtitles/english.vtt',
       );
     });
 

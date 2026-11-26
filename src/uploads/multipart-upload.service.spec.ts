@@ -77,7 +77,7 @@ describe('MultipartUploadService', () => {
       // leaves the video namespace, everything else stays in it.
       buildKey: jest.fn((resourceId: string, relativePath: string) =>
         relativePath.startsWith('subtitles/')
-          ? `subtitles/${resourceId}/${relativePath.slice('subtitles/'.length)}`
+          ? `videos/${resourceId}/subtitles/${relativePath.slice('subtitles/'.length)}`
           : `videos/${resourceId}/${relativePath}`,
       ),
     };
@@ -131,7 +131,7 @@ describe('MultipartUploadService', () => {
         500,
       );
       expect(minioService.getPresignedPutUrl).toHaveBeenCalledWith(
-        'subtitles/movie-1/english.vtt',
+        'videos/movie-1/subtitles/english.vtt',
         1000,
       );
       expect(result.files).toEqual([
@@ -142,7 +142,7 @@ describe('MultipartUploadService', () => {
         },
         {
           relativePath: 'subtitles/english.vtt',
-          key: 'subtitles/movie-1/english.vtt',
+          key: 'videos/movie-1/subtitles/english.vtt',
           url: 'https://minio.example/presigned-put',
         },
       ]);

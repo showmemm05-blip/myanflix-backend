@@ -114,7 +114,7 @@ export interface ResourceUploadType {
  * seriesId set (see schema.prisma's Movie doc comment), so no separate
  * "episode" type is needed. Its bundle is not one namespace: the video
  * assets belong under videos/<movieId>/ while an uploaded subtitle is a
- * SOURCE file and belongs under subtitles/<movieId>/, so buildKey splits
+ * SOURCE file and belongs under videos/<movieId>/subtitles/, so buildKey splits
  * them — that split is what lets a movie delete be two prefix deletes
  * instead of a per-object hunt.
  *
@@ -155,9 +155,7 @@ export class ResourceUploadTypeRegistry {
           }
         },
         // A subtitle source is flattened to its BASENAME on purpose: the
-        // bundle's own "subtitles/" folder disappears into the key's
-        // subtitles/<movieId>/ prefix, and what is left is the operator's
-        // filename ("english.vtt"), which is how they identify the track.
+        // movie’s subtitles folder keeps just the operator’s filename ("english.vtt"), which is how they identify the track.
         // Two bundle files whose basenames collide would therefore write
         // the same key — UploadsService.parseBundleStructure rejects that
         // before anything is uploaded.
@@ -173,8 +171,8 @@ export class ResourceUploadTypeRegistry {
       // same bundle shape as "movie", but every file — subtitles included —
       // stages verbatim under temp/video-replace/<movieId>/ (a prefix the
       // cache server denies and nothing can sign), so the title keeps
-      // playing its current files while the new ones upload. The videos/ vs
-      // subtitles/ split happens at swap time (UploadsService.finalizeReplace)
+      // playing its current files while the new ones upload. Subtitle source
+      // names are flattened at swap time (UploadsService.finalizeReplace)
       // through the "movie" entry above, never here.
       [MOVIE_REPLACE_RESOURCE_TYPE]: {
         permission: 'MEDIA.UPLOAD',

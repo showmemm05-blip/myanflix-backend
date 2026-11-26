@@ -116,7 +116,7 @@ describe('MoviesService', () => {
             genre: '',
             language: '',
             duration: 0,
-            accessType: AccessType.SUBSCRIPTION,
+            accessType: AccessType.FREE,
             status: MovieStatus.UPLOADING,
           }),
         });

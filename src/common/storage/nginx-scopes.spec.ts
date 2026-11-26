@@ -201,14 +201,15 @@ describe('nginx token-less reach (SEC-022)', () => {
     // Images: public by key, both modes.
     [`/movies/images/movie/${ID}.jpg`, 'origin', 'origin'],
     [`/movies/images/user/${ID}/1727500000000.png`, 'origin', 'origin'],
-    // Token-less media: the legacy switch alone decides.
-    [`/movies/videos/${ID}/hls/master.m3u8`, 'forbidden', 'origin'],
-    [`/movies/videos/${ID}/hls/v-c6592c79/720p/segment_000.ts`, 'forbidden', 'origin'],
+    // Movie HLS is always signed; the legacy switch still applies to audio and books.
+    [`/movies/videos/${ID}/hls/master.m3u8`, 'forbidden', 'forbidden'],
+    [`/movies/videos/${ID}/hls/v-c6592c79/720p/segment_000.ts`, 'forbidden', 'forbidden'],
     [`/movies/audio/${ID}/hls/master.m3u8`, 'forbidden', 'origin'],
     [`/movies/books/${ID}/${ID}/${ID}/pages/page-001.webp`, 'forbidden', 'origin'],
     // Never servable token-less, whatever the switch says.
     [`/movies/videos/${ID}/original.mp4`, 'forbidden', 'forbidden'],
     [`/movies/audio/${ID}/original.m4a`, 'forbidden', 'forbidden'],
+    [`/movies/videos/${ID}/subtitles/${ID}.srt`, 'forbidden', 'forbidden'],
     [`/movies/subtitles/${ID}/${ID}.srt`, 'forbidden', 'forbidden'],
     [`/movies/documents/books/${ID}/${ID}/${ID}/original.pdf`, 'forbidden', 'forbidden'],
     [`/movies/temp/${ID}/part-source.bin`, 'forbidden', 'forbidden'],

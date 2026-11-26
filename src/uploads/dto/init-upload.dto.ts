@@ -29,7 +29,7 @@ export class InitUploadDto {
    * "subtitles/english.vtt"). Which object key that becomes is
    * ResourceUploadTypeRegistry's decision, not this field's: most of the
    * bundle lands under `videos/<movieId>/`, while a subtitle SOURCE is
-   * routed to `subtitles/<movieId>/`. No ".." or leading "/" — this becomes
+   * routed to `videos/<movieId>/subtitles/`. No ".." or leading "/" — this becomes
    * part of a real storage key, not a query the user types in, but a client
    * bug or a tampered request could still supply a path that escapes the
    * movie's own folder.

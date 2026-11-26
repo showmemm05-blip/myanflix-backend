@@ -84,7 +84,7 @@ export class SubtitlesService {
     //
     // The key is foldered by the OWNING MOVIE, which is why the movie is
     // resolved here rather than only for the audit row below: a title's
-    // sources are then one prefix delete, and one `subtitles/<movieId>`
+    // sources are then one prefix delete, and one `videos/<movieId>/subtitles`
     // scope signs every track the stream response hands out — exactly like
     // the bulk bundle flow, which writes its operator-named files into the
     // same folder.
@@ -136,7 +136,7 @@ export class SubtitlesService {
    * existing setDefault() once the movie is published.
    *
    * The key is whatever that flow built —
-   * `subtitles/<movieId>/<operator's own filename>`, the same folder
+   * `videos/<movieId>/subtitles/<operator's own filename>`, the same folder
    * create() writes into, so both ingest paths land in one namespace and
    * remove() below can delete either of them without knowing which flow
    * produced it.

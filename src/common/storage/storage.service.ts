@@ -63,7 +63,7 @@ export const AD_VIDEO_FILENAME = 'video.mp4';
  *      videos/<movieId>/hls/**                    signed, generated
  *      videos/<movieId>/hls/v-<tag>/**            signed, generated — the
  *                                                 package a REPLACE writes
- *      subtitles/<movieId>/<name><ext>            signed source
+ *      videos/<movieId>/subtitles/<name><ext>            signed source
  *      documents/books/<b>/<e>/<c>/original.pdf   private source
  *      books/<b>/<e>/<c>/pages/page-NNN.webp      signed, generated
  *
@@ -166,7 +166,7 @@ export class StorageService {
 
   /**
    * Everything one title owns under videos/ — its original and its whole HLS
-   * package. Deleting a movie is this one prefix plus subtitleSourcePrefix().
+   * package and uploaded subtitle sources.
    */
   videoKeyPrefix(movieId: string): string {
     return `videos/${movieId}`;
@@ -232,6 +232,11 @@ export class StorageService {
    * delete and /stream can always sign them.
    */
   subtitleSourcePrefix(movieId: string): string {
+    return `${this.videoKeyPrefix(movieId)}/subtitles`;
+  }
+
+  /** Previous storage layout, retained for cleanup during the transition. */
+  legacySubtitleSourcePrefix(movieId: string): string {
     return `subtitles/${movieId}`;
   }
 
@@ -262,8 +267,8 @@ export class StorageService {
 
   /**
    * One staged bundle file, keyed by the bundle's OWN relativePath (no
-   * subtitles/ split here — staging keeps the bundle's shape verbatim; the
-   * videos/ vs subtitles/ routing happens at swap time through the registry's
+   * subtitle routing here — staging keeps the bundle's shape verbatim; final
+   * keys are assigned at swap time through the registry's
    * `movie` entry, exactly as every other upload path routes it).
    */
   videoReplaceStagingKey(movieId: string, relativePath: string): string {

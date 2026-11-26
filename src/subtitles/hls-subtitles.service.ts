@@ -178,6 +178,7 @@ export class HlsSubtitlesService {
         Buffer.from(rewritten, 'utf-8'),
       );
     }
+    await this.minioService.syncFreeMovieMaster(masterKey, rewritten);
 
     this.logger.log(
       `Published ${published.length} subtitle rendition(s) for movie ${video.movieId}` +

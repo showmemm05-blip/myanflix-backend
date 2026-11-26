@@ -56,7 +56,7 @@ describe('SubtitlesService — publishing on write', () => {
     format: 'SRT',
     // Foldered by the OWNING MOVIE, filename = the subtitle id: what
     // StorageService.subtitleSourceKey() builds for a single upload.
-    objectKey: `subtitles/${MOVIE_ID}/${SUBTITLE_ID}.srt`,
+    objectKey: `videos/${MOVIE_ID}/subtitles/${SUBTITLE_ID}.srt`,
     isDefault: false,
   };
 
@@ -135,7 +135,7 @@ describe('SubtitlesService — publishing on write', () => {
   /**
    * The source lands under the movie that owns it, NOT under its own
    * subtitle id: that is what makes a title's sources one prefix delete, and
-   * what lets a single `subtitles/<movieId>` token sign every track the
+   * what lets a single `videos/<movieId>/subtitles` token sign every track the
    * stream response hands out. The uploaded filename is deliberately not
    * reused here — the subtitle id is, so two uploads of "english.srt" cannot
    * overwrite each other.
@@ -149,8 +149,8 @@ describe('SubtitlesService — publishing on write', () => {
     );
 
     const [key] = minioService.uploadBuffer.mock.calls[0] as [string];
-    const [, movieId, filename] = key.split('/');
-    expect(movieId).toBe(MOVIE_ID);
+    const [namespace, movieId, folder, filename] = key.split('/');
+    expect([namespace, movieId, folder]).toEqual(['videos', MOVIE_ID, 'subtitles']);
     expect(filename).toMatch(/^[0-9a-f-]{36}\.srt$/);
     // The row must point at exactly the key that was written.
     expect(prisma.subtitle.create).toHaveBeenCalledWith(
@@ -173,7 +173,7 @@ describe('SubtitlesService — publishing on write', () => {
 
     expect(minioService.uploadBuffer).toHaveBeenCalledWith(
       expect.stringMatching(
-        new RegExp(`^subtitles/${MOVIE_ID}/[0-9a-f-]{36}\\.ass$`),
+        new RegExp(`^videos/${MOVIE_ID}/subtitles/[0-9a-f-]{36}\\.ass$`),
       ),
       expect.any(Buffer),
     );
@@ -264,7 +264,7 @@ describe('SubtitlesService — publishing on write', () => {
       // What the bulk bundle flow writes: same folder as a single upload,
       // but keeping the operator's own filename — that name is how they
       // matched the track to its language in the first place.
-      objectKey: `subtitles/${MOVIE_ID}/english.srt`,
+      objectKey: `videos/${MOVIE_ID}/subtitles/english.srt`,
     });
 
     expect(hlsSubtitlesService.publishForVideo).toHaveBeenCalledWith(VIDEO_ID);
@@ -277,7 +277,7 @@ describe('SubtitlesService — publishing on write', () => {
         language: 'en',
         label: 'English',
         format: 'SRT',
-        objectKey: `subtitles/${MOVIE_ID}/english.srt`,
+        objectKey: `videos/${MOVIE_ID}/subtitles/english.srt`,
       },
       { publish: false },
     );

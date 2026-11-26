@@ -115,13 +115,10 @@ describe('scopeForKey', () => {
     expect(() => scopeForKey(`temp/ads/${MOVIE_ID}/video.mp4`)).toThrow();
   });
 
-  it('no longer signs the retired videos/<movieId>/subtitles/* shape', () => {
-    // Nothing can land there any more — the bulk flow routes `subtitles/`
-    // paths to the movie-keyed namespace above — so the videos arm lost its
-    // (?:hls|subtitles) alternation on both sides of the contract.
-    expect(() =>
-      scopeForKey(`videos/${MOVIE_ID}/subtitles/english.srt`),
-    ).toThrow(StreamKeyNotSignable);
+  it('gives nested subtitle originals their own signed scope', () => {
+    expect(scopeForKey(`videos/${MOVIE_ID}/subtitles/english.srt`)).toBe(
+      `videos/${MOVIE_ID}/subtitles`,
+    );
   });
 
   it('maps a converted book page to its chapter pages scope', () => {

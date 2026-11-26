@@ -1,3 +1,4 @@
+import { AccessType } from '../../generated/prisma/client';
 import type {
   Actor,
   Category,
@@ -103,7 +104,7 @@ export class MovieResponseDto {
       director: movie.director,
       country: movie.country,
       ageRating: movie.ageRating,
-      accessType: movie.accessType,
+      accessType: movie.seriesId ? movie.accessType : AccessType.FREE,
       status: movie.status,
       // Null wherever the relation was not loaded or nothing is transcoded —
       // the clients drop the badge rather than guess at a resolution.

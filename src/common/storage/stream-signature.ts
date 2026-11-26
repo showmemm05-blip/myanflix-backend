@@ -36,7 +36,7 @@ export class StreamKeyNotSignable extends Error {
 }
 
 /**
- * The five signable scopes, generated from the media taxonomy and identical
+ * The signable scopes, generated from the media taxonomy and identical
  * by construction to the `(?<scope>...)` alternation in both signed locations
  * of the nginx template:
  *
@@ -45,9 +45,10 @@ export class StreamKeyNotSignable extends Error {
  *                                       segment and every published subtitle
  *   audio/<audioId>/hls               — reserved; same shape, signs nothing
  *                                       until an audio catalogue exists
- *   subtitles/<movieId>               — the uploaded subtitle SOURCES of one
+ *   videos/<movieId>/subtitles        — the uploaded subtitle sources of one
  *                                       title, so /stream's subtitles[].url
  *                                       stays a working link
+ *   subtitles/<movieId>              — legacy subtitle sources during migration
  *   books/<b>/<e>/<c>/pages           — one token per chapter of a reader
  *   ads/<adId>                        — one token per pre-roll ad, covering
  *                                       every v-<tag>/video.mp4 of it
@@ -72,6 +73,12 @@ const isCleanRemainder = (rest: string): boolean =>
  * the stream response's existing `subtitles[].url` field can stay signed
  * rather than disappear.
  */
+export type MoviePlaybackTier = '480p' | '1080p';
+
+export function isMovieHlsScope(scope: string): boolean {
+  return scope.startsWith('videos/') && scope.endsWith('/hls');
+}
+
 export function scopeForKey(objectKey: string): string {
   for (const pattern of SCOPES) {
     const match = pattern.exec(objectKey);

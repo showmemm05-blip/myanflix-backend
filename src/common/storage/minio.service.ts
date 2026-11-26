@@ -1,8 +1,15 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { OWN_KEY_PREFIXES } from './media-taxonomy';
+import { buildFreeMovieMaster, freeMovieMasterKey } from './free-movie-playlist';
 import { requestHostContext } from './request-host.context';
-import { quantizedExpiry, scopeForKey, signScope } from './stream-signature';
+import {
+  isMovieHlsScope,
+  quantizedExpiry,
+  scopeForKey,
+  signScope,
+  type MoviePlaybackTier,
+} from './stream-signature';
 import {
   AbortMultipartUploadCommand,
   CompleteMultipartUploadCommand,
@@ -255,27 +262,34 @@ export class MinioService {
    * StreamKeyNotSignable for a key outside every scope — images stay on
    * playbackUrl()/imageUrl(), originals and PDFs are never handed out.
    */
-  signedPlaybackUrl(objectKey: string): string {
-    return `${this.playbackBase()}${this.signedPlaybackPath(objectKey)}`;
+  signedPlaybackUrl(
+    objectKey: string,
+    movie?: { tier: MoviePlaybackTier; expiresAt?: Date },
+  ): string {
+    return `${this.playbackBase()}${this.signedPlaybackPath(objectKey, movie)}`;
   }
 
-  /**
-   * The PATH half of signedPlaybackUrl() — `/s/<expires>/<signature>/
-   * <bucket>/<objectKey>` — with no origin in front of it. Exists for the
-   * playback diagnosis, which fetches the exact token a client would receive
-   * but through the backend's own route to the cache server
-   * (STREAM_INTERNAL_BASE_URL) rather than the request-derived host, which
-   * inside a container is the container itself. Same StreamKeyNotSignable
-   * rule as the full URL.
-   */
-  signedPlaybackPath(objectKey: string): string {
+  /** Same client token without the origin, for server-side playback diagnosis. */
+  signedPlaybackPath(
+    objectKey: string,
+    movie?: { tier: MoviePlaybackTier; expiresAt?: Date },
+  ): string {
     const scope = scopeForKey(objectKey);
-    const expires = quantizedExpiry(
+    const movieTier = isMovieHlsScope(scope) ? (movie?.tier ?? '1080p') : null;
+    const linkExpiry = quantizedExpiry(
       Math.floor(Date.now() / 1000),
       this.streamUrlTtlSeconds,
     );
-    const signature = signScope(scope, expires, this.streamSigningSecret);
-    return `/s/${expires}/${signature}/${this.bucket}/${objectKey}`;
+    const expires = movieTier && movie?.expiresAt
+      ? Math.min(linkExpiry, Math.floor(movie.expiresAt.getTime() / 1000))
+      : linkExpiry;
+    const signature = signScope(
+      movieTier ? `${scope}:${movieTier}` : scope,
+      expires,
+      this.streamSigningSecret,
+    );
+    const accessPath = movieTier ? `${movieTier}/` : '';
+    return `/s/${expires}/${signature}/${accessPath}${this.bucket}/${objectKey}`;
   }
 
   /**
@@ -416,6 +430,35 @@ export class MinioService {
         ContentType: this.contentTypeFor(extname(key)),
       }),
     );
+  }
+
+  /** Refresh the capped Auto playlist beside the canonical movie master. */
+  async syncFreeMovieMaster(
+    masterKey: string,
+    contents?: string,
+  ): Promise<boolean> {
+    if (
+      !isMovieHlsScope(scopeForKey(masterKey)) ||
+      !masterKey.endsWith('/master.m3u8')
+    ) {
+      throw new Error('A canonical movie master playlist is required');
+    }
+
+    const cappedKey = freeMovieMasterKey(masterKey);
+    const readMaster = () => this.readText(masterKey, 256 * 1024);
+    let master = contents ?? (await readMaster());
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const capped = buildFreeMovieMaster(master);
+      if (capped) await this.uploadBuffer(cappedKey, Buffer.from(capped, 'utf8'));
+      else await this.deleteObject(cappedKey);
+
+      // A concurrent subtitle edit can replace the canonical master while
+      // the capped playlist is being written. Reconcile against its new text.
+      const latest = await readMaster();
+      if (latest === master) return capped !== null;
+      master = latest;
+    }
+    throw new Error('The movie master kept changing while syncing its free playlist');
   }
 
   /**
@@ -738,14 +781,8 @@ export class MinioService {
    * `videos/<movieId>/` tree (the archived original plus every generated
    * rendition, playlist and published subtitle) when the movie is deleted.
    *
-   * ONE call is not a whole entity: the taxonomy splits sources from
-   * generated output, so an entity's storage spans a FIXED, deterministic
-   * set of prefixes and the caller must sweep all of them. A movie is
-   * `videos/<movieId>/` AND `subtitles/<movieId>/` (its uploaded subtitle
-   * source files, which no longer live under the video prefix); a book is
-   * `books/<bookId>/` AND `documents/books/<bookId>/`. MoviesService,
-   * SeriesService and BooksService each issue the matching pair — dropping
-   * one of them is a silent storage leak, not a failure.
+   * Movie cleanup also sweeps the legacy subtitle prefix. Book cleanup
+   * separately sweeps documents/books/<bookId>/ for uploaded PDFs.
    */
   async deleteByPrefix(prefix: string): Promise<void> {
     let continuationToken: string | undefined;

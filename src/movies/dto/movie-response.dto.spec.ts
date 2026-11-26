@@ -73,7 +73,7 @@ describe('MovieResponseDto.fromEntity', () => {
     expect(resolveImageUrl).toHaveBeenCalledTimes(3);
   });
 
-  it('leaves every non-image field exactly as it was', () => {
+  it('normalizes standalone access to Free and preserves the other movie metadata', () => {
     const result = MovieResponseDto.fromEntity(movie, resolveImageUrl);
 
     expect(result).toMatchObject({
@@ -88,7 +88,7 @@ describe('MovieResponseDto.fromEntity', () => {
       director: 'Some Director',
       country: 'Myanmar',
       ageRating: 'PG13',
-      accessType: 'SUBSCRIPTION',
+      accessType: 'FREE',
       status: 'PUBLISHED',
       seriesId: null,
       seasonNumber: null,
@@ -97,6 +97,15 @@ describe('MovieResponseDto.fromEntity', () => {
       createdAt: movie.createdAt,
       updatedAt: movie.updatedAt,
     });
+  });
+
+  it('preserves episode access metadata', () => {
+    const result = MovieResponseDto.fromEntity(
+      { ...movie, seriesId: 'series-1', seasonNumber: 1, episodeNumber: 1 },
+      resolveImageUrl,
+    );
+
+    expect(result.accessType).toBe('SUBSCRIPTION');
   });
 
   it('passes NULL optional metadata through untouched — "not set" is real information the auto-hide rule needs', () => {

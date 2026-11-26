@@ -169,7 +169,6 @@ interface MovieSeed {
   language: string;
   releaseYear: number;
   duration: number;
-  accessType: AccessType;
   status: MovieStatus;
   rating: number;
   categories: string[];
@@ -184,7 +183,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'English',
     releaseYear: 2022,
     duration: 192,
-    accessType: AccessType.SUBSCRIPTION,
     status: MovieStatus.PUBLISHED,
     rating: 4.7,
     categories: ['Sci-Fi', 'Action'],
@@ -197,7 +195,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'English',
     releaseYear: 2019,
     duration: 181,
-    accessType: AccessType.SUBSCRIPTION,
     status: MovieStatus.PUBLISHED,
     rating: 4.9,
     categories: ['Action', 'Sci-Fi'],
@@ -210,7 +207,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'English',
     releaseYear: 2010,
     duration: 148,
-    accessType: AccessType.SUBSCRIPTION,
     status: MovieStatus.PUBLISHED,
     rating: 4.8,
     categories: ['Sci-Fi', 'Thriller'],
@@ -223,7 +219,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'English',
     releaseYear: 2008,
     duration: 152,
-    accessType: AccessType.SUBSCRIPTION,
     status: MovieStatus.PUBLISHED,
     rating: 4.9,
     categories: ['Action', 'Crime', 'Drama'],
@@ -236,7 +231,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'English',
     releaseYear: 2014,
     duration: 169,
-    accessType: AccessType.SUBSCRIPTION,
     status: MovieStatus.PUBLISHED,
     rating: 4.8,
     categories: ['Sci-Fi', 'Drama'],
@@ -249,7 +243,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'Korean',
     releaseYear: 2019,
     duration: 132,
-    accessType: AccessType.SUBSCRIPTION,
     status: MovieStatus.PUBLISHED,
     rating: 4.9,
     categories: ['Drama', 'Thriller'],
@@ -262,7 +255,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'English',
     releaseYear: 2023,
     duration: 140,
-    accessType: AccessType.FREE,
     status: MovieStatus.PUBLISHED,
     rating: 4.9,
     categories: ['Animation', 'Action'],
@@ -274,7 +266,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'English',
     releaseYear: 2016,
     duration: 128,
-    accessType: AccessType.FREE,
     status: MovieStatus.PUBLISHED,
     rating: 4.6,
     categories: ['Romance', 'Comedy'],
@@ -287,7 +278,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'English',
     releaseYear: 2019,
     duration: 122,
-    accessType: AccessType.SUBSCRIPTION,
     status: MovieStatus.PUBLISHED,
     rating: 4.7,
     categories: ['Crime', 'Drama', 'Thriller'],
@@ -300,7 +290,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'English',
     releaseYear: 2019,
     duration: 103,
-    accessType: AccessType.SUBSCRIPTION,
     status: MovieStatus.PUBLISHED,
     rating: 4.5,
     categories: ['Animation'],
@@ -313,7 +302,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'English',
     releaseYear: 2023,
     duration: 180,
-    accessType: AccessType.SUBSCRIPTION,
     status: MovieStatus.PUBLISHED,
     rating: 4.8,
     categories: ['Drama', 'Documentary'],
@@ -326,7 +314,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'English',
     releaseYear: 2021,
     duration: 114,
-    accessType: AccessType.SUBSCRIPTION,
     status: MovieStatus.PUBLISHED,
     rating: 4.1,
     categories: ['Drama'],
@@ -339,7 +326,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'Burmese',
     releaseYear: 2026,
     duration: 109,
-    accessType: AccessType.SUBSCRIPTION,
     status: MovieStatus.DRAFT,
     rating: 0,
     categories: ['Drama', 'Romance'],
@@ -352,7 +338,6 @@ const MOVIE_SEEDS: MovieSeed[] = [
     language: 'English',
     releaseYear: 2026,
     duration: 118,
-    accessType: AccessType.SUBSCRIPTION,
     status: MovieStatus.PROCESSING,
     rating: 0,
     categories: ['Thriller', 'Crime'],
@@ -378,7 +363,7 @@ async function seedMovies(categoriesByName: Map<string, { id: string }>) {
           language: seed.language,
           releaseYear: seed.releaseYear,
           duration: seed.duration,
-          accessType: seed.accessType,
+          accessType: AccessType.FREE,
           status: seed.status,
           rating: seed.rating,
           posterUrl: `https://picsum.photos/seed/${encodeURIComponent(seed.title)}/400/600`,
@@ -455,27 +440,18 @@ async function seedSubscriptionPlans() {
  * switch to subscriptions — this is frozen audit-trail data, no longer how
  * access is granted, so the amounts are synthetic (Movie no longer carries
  * a price). The rest of the users get an active UserSubscription instead,
- * which is what actually gates SUBSCRIPTION content today.
+ * which controls the playback quality they can use today.
  */
 async function seedCommerceAndHistory(
   users: { id: string }[],
   movies: {
     id: string;
-    accessType: AccessType;
     status: MovieStatus;
     duration: number;
   }[],
   plans: { id: string; price: Prisma.Decimal; durationDays: number }[],
 ) {
-  const subscriptionPublished = movies.filter(
-    (m) =>
-      m.accessType === AccessType.SUBSCRIPTION &&
-      m.status === MovieStatus.PUBLISHED,
-  );
-  const freePublished = movies.filter(
-    (m) =>
-      m.accessType === AccessType.FREE && m.status === MovieStatus.PUBLISHED,
-  );
+  const publishedMovies = movies.filter((movie) => movie.status === MovieStatus.PUBLISHED);
 
   for (const [index, user] of users.entries()) {
     // Even-indexed users get historical individual purchases; odd-indexed
@@ -486,12 +462,12 @@ async function seedCommerceAndHistory(
 
     const purchaseCount = 2 + (index % 4);
     const purchasedMovies = isHistoricalBuyer
-      ? subscriptionPublished
-          .slice(index % subscriptionPublished.length)
+      ? publishedMovies
+          .slice(index % publishedMovies.length)
           .concat(
-            subscriptionPublished.slice(
+            publishedMovies.slice(
               0,
-              index % subscriptionPublished.length,
+              index % publishedMovies.length,
             ),
           )
           .slice(0, purchaseCount)
@@ -579,8 +555,8 @@ async function seedCommerceAndHistory(
       });
 
       // Subscribers get a taste of a couple of subscription-only titles too.
-      const watched = subscriptionPublished
-        .slice(index % subscriptionPublished.length)
+      const watched = publishedMovies
+        .slice(index % publishedMovies.length)
         .slice(0, 2);
       for (const [wIndex, movie] of watched.entries()) {
         await prisma.watchHistory.upsert({
@@ -599,7 +575,7 @@ async function seedCommerceAndHistory(
     }
 
     // Everyone, subscribed or not, can freely sample the free catalog.
-    const freeSample = freePublished[index % freePublished.length];
+    const freeSample = publishedMovies[index % publishedMovies.length];
     if (freeSample) {
       await prisma.watchHistory.upsert({
         where: { userId_movieId: { userId: user.id, movieId: freeSample.id } },

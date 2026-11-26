@@ -87,6 +87,7 @@ describe('HlsSubtitlesService', () => {
     readText: jest.Mock;
     readBytes: jest.Mock;
     uploadBuffer: jest.Mock;
+    syncFreeMovieMaster: jest.Mock;
     deleteObject: jest.Mock;
   };
   /** Object key -> the text last written there. */
@@ -143,6 +144,7 @@ describe('HlsSubtitlesService', () => {
         if (value === undefined) throw new Error(`NoSuchKey: ${key}`);
         return value;
       }),
+      syncFreeMovieMaster: jest.fn().mockResolvedValue(true),
       uploadBuffer: jest.fn(async (key: string, buffer: Buffer) => {
         const text = buffer.toString('utf-8');
         written.set(key, text);
@@ -181,6 +183,10 @@ describe('HlsSubtitlesService', () => {
       expect(vtt).toBeDefined();
       expect(vtt).toContain('00:00:01.234 --> 00:00:03.456');
       expect(vtt).toContain('Hello there.');
+      expect(minioService.syncFreeMovieMaster).toHaveBeenCalledWith(
+        MASTER_KEY,
+        expect.stringContaining('subs/'),
+      );
     });
 
     it("anchors X-TIMESTAMP-MAP to the media's real initial PTS", async () => {

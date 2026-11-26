@@ -249,6 +249,8 @@ describe('VideosService — recordWatchProgress', () => {
 describe('VideosService — getStreamInfo', () => {
   const MOVIE_ID = 'f41b5f3d-cadf-40ab-b789-4192ee772a5e';
   const MASTER_KEY = `videos/${MOVIE_ID}/hls/master.m3u8`;
+  const FREE_MASTER_KEY = `videos/${MOVIE_ID}/hls/master-480p.m3u8`;
+  const PREMIUM_EXPIRY = new Date('2099-01-01T00:00:00Z');
 
   let service: VideosService;
   let prisma: {
@@ -257,7 +259,7 @@ describe('VideosService — getStreamInfo', () => {
     subtitle: { findMany: jest.Mock };
     userSubscription: { findFirst: jest.Mock };
   };
-  let minioService: { signedPlaybackUrl: jest.Mock; playbackUrl: jest.Mock };
+  let minioService: { signedPlaybackUrl: jest.Mock; playbackUrl: jest.Mock; objectExists: jest.Mock };
 
   const readyVideo = {
     id: 'video-1',
@@ -276,8 +278,8 @@ describe('VideosService — getStreamInfo', () => {
           id: MOVIE_ID,
           status: MovieStatus.PUBLISHED,
           accessType: AccessType.SUBSCRIPTION,
-          seriesId: null,
-          series: null,
+          seriesId: 'series-1',
+          series: { status: SeriesStatus.PUBLISHED, accessType: AccessType.SUBSCRIPTION },
         }),
       },
       video: { findFirst: jest.fn().mockResolvedValue(readyVideo) },
@@ -285,6 +287,7 @@ describe('VideosService — getStreamInfo', () => {
       userSubscription: { findFirst: jest.fn().mockResolvedValue(null) },
     };
     minioService = {
+      objectExists: jest.fn().mockResolvedValue(true),
       signedPlaybackUrl: jest.fn((key: string) => `signed:${key}`),
       playbackUrl: jest.fn((key: string) => `plain:${key}`),
     };
@@ -301,39 +304,80 @@ describe('VideosService — getStreamInfo', () => {
     service = module.get(VideosService);
   });
 
-  it('403s a USER without an active subscription on a SUBSCRIPTION movie, before any URL is minted', async () => {
+  it('403s a USER without an active subscription on a SUBSCRIPTION episode, before any URL is minted', async () => {
     await expect(
       service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER),
     ).rejects.toThrow(ForbiddenException);
 
     expect(prisma.userSubscription.findFirst).toHaveBeenCalledWith({
       where: { userId: 'user-1', expiresAt: { gt: expect.any(Date) } },
+      orderBy: { expiresAt: 'desc' },
+      select: { expiresAt: true },
     });
     expect(minioService.signedPlaybackUrl).not.toHaveBeenCalled();
     expect(minioService.playbackUrl).not.toHaveBeenCalled();
   });
 
   it('lets a subscribed USER through', async () => {
-    prisma.userSubscription.findFirst.mockResolvedValue({ id: 'sub-1' });
+    prisma.userSubscription.findFirst.mockResolvedValue({ expiresAt: PREMIUM_EXPIRY });
 
     const result = await service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER);
 
     expect(result.playlistUrl).toBe(`signed:${MASTER_KEY}`);
   });
 
-  it('never asks about a subscription for a FREE movie', async () => {
+  it('returns capped playback for a standalone movie even with a legacy Premium flag', async () => {
     prisma.movie.findUnique.mockResolvedValue({
       id: MOVIE_ID,
       status: MovieStatus.PUBLISHED,
-      accessType: AccessType.FREE,
+      accessType: AccessType.SUBSCRIPTION,
       seriesId: null,
       series: null,
     });
+    prisma.video.findFirst.mockResolvedValue({
+      ...readyVideo,
+      renditions: ['480p', '1080p', '360p', '720p'].map((resolution) => ({
+        resolution,
+        playlistPath: `videos/${MOVIE_ID}/hls/${resolution}/index.m3u8`,
+      })),
+    });
 
     const result = await service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER);
+    expect(result).toMatchObject({
+      playlistUrl: `signed:${FREE_MASTER_KEY}`,
+      maxVideoHeight: 480,
+      upgradeQuality: '1080p',
+    });
+    expect(result.qualities.map(({ label }) => label)).toEqual(['480p', '360p']);
+    expect(minioService.signedPlaybackUrl).toHaveBeenCalledWith(FREE_MASTER_KEY, { tier: '480p' });
+    expect(minioService.signedPlaybackUrl.mock.calls).toHaveLength(3);
+  });
 
-    expect(prisma.userSubscription.findFirst).not.toHaveBeenCalled();
-    expect(result.playlistUrl).toBe(`signed:${MASTER_KEY}`);
+  it('checks subscriptions on free titles and grants Premium playback until the subscription ends', async () => {
+    prisma.movie.findUnique.mockResolvedValue({
+      status: MovieStatus.PUBLISHED,
+      accessType: AccessType.FREE,
+      seriesId: null,
+    });
+    prisma.userSubscription.findFirst.mockResolvedValue({ expiresAt: PREMIUM_EXPIRY });
+
+    const result = await service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER);
+    expect(result).toMatchObject({ playlistUrl: `signed:${MASTER_KEY}`, maxVideoHeight: 1080, upgradeQuality: null });
+    expect(minioService.signedPlaybackUrl).toHaveBeenCalledWith(
+      MASTER_KEY,
+      { tier: '1080p', expiresAt: PREMIUM_EXPIRY },
+    );
+  });
+
+  it('does not issue an unrestricted fallback for a free title without a capped master', async () => {
+    prisma.movie.findUnique.mockResolvedValue({
+      status: MovieStatus.PUBLISHED,
+      accessType: AccessType.FREE,
+      seriesId: null,
+    });
+    minioService.objectExists.mockResolvedValue(false);
+    await expect(service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER)).rejects.toThrow(NotFoundException);
+    expect(minioService.signedPlaybackUrl).not.toHaveBeenCalled();
   });
 
   it('lets an ADMIN through without the subscription lookup', async () => {
@@ -458,7 +502,7 @@ describe('VideosService — getStreamInfo', () => {
 
       const result = await service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER);
 
-      expect(result.playlistUrl).toBe(`signed:${MASTER_KEY}`);
+      expect(result.playlistUrl).toBe(`signed:${FREE_MASTER_KEY}`);
     });
 
     it.each([Role.SUPER_ADMIN, Role.ADMIN, Role.CONTENT_UPLOADER])(
@@ -503,7 +547,7 @@ describe('VideosService — getStreamInfo', () => {
   });
 
   it('signs the playlist AND every subtitle url — nothing plain leaks out', async () => {
-    prisma.userSubscription.findFirst.mockResolvedValue({ id: 'sub-1' });
+    prisma.userSubscription.findFirst.mockResolvedValue({ expiresAt: PREMIUM_EXPIRY });
     prisma.video.findFirst.mockResolvedValue({
       ...readyVideo,
       subtitles: [
@@ -534,6 +578,8 @@ describe('VideosService — getStreamInfo', () => {
       // is an empty ladder, not a missing key, so a client never has to branch
       // on undefined.
       qualities: [],
+      maxVideoHeight: 1080,
+      upgradeQuality: null,
       subtitles: [
         expect.objectContaining({
           id: 'sub-en',
@@ -559,7 +605,7 @@ describe('VideosService — getStreamInfo', () => {
   });
 
   it('reads only the movie and series fields the checks need (no whole rows)', async () => {
-    prisma.userSubscription.findFirst.mockResolvedValue({ id: 'sub-1' });
+    prisma.userSubscription.findFirst.mockResolvedValue({ expiresAt: PREMIUM_EXPIRY });
 
     await service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER);
 
@@ -567,7 +613,6 @@ describe('VideosService — getStreamInfo', () => {
       where: { id: MOVIE_ID },
       select: {
         status: true,
-        accessType: true,
         seriesId: true,
         series: { select: { status: true, accessType: true } },
       },
@@ -583,7 +628,7 @@ describe('VideosService — getStreamInfo', () => {
     expect(prisma.video.findFirst).not.toHaveBeenCalled();
 
     // With a subscription: subscription check strictly before the video read.
-    prisma.userSubscription.findFirst.mockResolvedValue({ id: 'sub-1' });
+    prisma.userSubscription.findFirst.mockResolvedValue({ expiresAt: PREMIUM_EXPIRY });
     await service.getStreamInfo(MOVIE_ID, 'user-1', Role.USER);
     expect(
       prisma.userSubscription.findFirst.mock.invocationCallOrder.at(-1)!,

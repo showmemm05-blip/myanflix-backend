@@ -30,6 +30,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { AuditService } from '../audit/audit.service';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import { StorageService } from '../common/storage/storage.service';
+import { isFreeMovieRendition } from '../common/storage/free-movie-playlist';
 import { MinioService } from '../common/storage/minio.service';
 import type { ImagePurpose } from '../common/storage/media-taxonomy';
 import { VideosService } from '../videos/videos.service';
@@ -77,7 +78,7 @@ const ORIGINAL_FILENAME_PATTERN = /^original\.[A-Za-z0-9]+$/;
 
 // Every bundle flow below belongs to a movie (a series episode IS a Movie
 // row), so they all resolve their object keys through the registry's
-// "movie" entry rather than re-deriving the videos/ vs subtitles/ split a
+// "movie" entry rather than re-deriving subtitle routing a
 // second time — see ResourceUploadTypeRegistry.buildKey.
 const MOVIE_RESOURCE_TYPE = 'movie';
 
@@ -136,6 +137,9 @@ export function expectedChunkSize(
 // Filenames the other PC is expected to use for its subtitle tracks (e.g.
 // "english.vtt", "myanmar.vtt") — mapped to ISO codes where recognized, else
 // the filename stem itself is used as the language code.
+const MOVIE_FREE_RENDITION_REQUIRED =
+  'A movie bundle must include a playable 480p or lower rendition in master.m3u8';
+
 const LANGUAGE_NAME_TO_CODE: Record<string, string> = {
   english: 'en',
   myanmar: 'my',
@@ -149,7 +153,7 @@ const LANGUAGE_NAME_TO_CODE: Record<string, string> = {
 };
 
 interface BundleStructure {
-  /** The bundle's `original.<ext>` — null only when `errors` says why. */
+  /** The optional archived source at the bundle root. */
   originalPath: string | null;
   renditions: string[];
   subtitlePaths: string[];
@@ -216,7 +220,7 @@ export class UploadsService {
    * The object key one bundle file lands at. Routed through the shared
    * registry so this flow, the presigned flow and the multipart flow can
    * never disagree about where a file goes — in particular a subtitle
-   * source, which leaves the bundle's videos/ namespace for subtitles/.
+   * source under the movie’s subtitles/ folder.
    */
   private bundleKey(movieId: string, relativePath: string): string {
     return this.resourceTypes
@@ -770,27 +774,27 @@ export class UploadsService {
 
     const { originalPath, renditions, subtitlePaths, errors } =
       this.parseBundleStructure(dto.relativePaths);
-    // originalPath is null only when `errors` already explains why (see
-    // parseBundleStructure) — checking it here rather than asserting it
-    // away is what gives the key builder below a real string.
-    if (errors.length > 0 || originalPath === null) {
+    if (!movie.seriesId && renditions.length > 0 && !renditions.some(isFreeMovieRendition)) {
+      errors.push(MOVIE_FREE_RENDITION_REQUIRED);
+    }
+    if (errors.length > 0) {
       await this.markMovieFailed(movie, actor, errors);
       throw new BadRequestException(
         `Cannot finalize — invalid bundle structure: ${errors.join('; ')}`,
       );
     }
 
-    const originalKey = this.bundleKey(movieId, originalPath);
+    const originalKey = originalPath ? this.bundleKey(movieId, originalPath) : null;
     const masterKey = this.storageService.hlsMasterKey(movieId);
     const requiredKeys = [
-      originalKey,
+      ...(originalKey ? [originalKey] : []),
       masterKey,
       ...renditions.map(
         (r) =>
           `${this.storageService.hlsRenditionKeyPrefix(movieId, r)}/index.m3u8`,
       ),
       // Subtitle SOURCES do not live beside the video assets: the registry
-      // routes them to subtitles/<movieId>/<filename>, so this is where
+      // routes them to videos/<movieId>/subtitles/<filename>, so this is where
       // they are checked for too.
       ...subtitlePaths.map((p) => this.bundleKey(movieId, p)),
     ];
@@ -818,6 +822,11 @@ export class UploadsService {
     // (the EXTINF sum of the first variant) — a few KB from MinIO, no ffmpeg.
     // Fail-soft by construction: recover never throws, and null simply
     // leaves Video.duration unknown exactly as this flow always did.
+    const hasFreeMaster = await this.minioService.syncFreeMovieMaster(masterKey);
+    if (!movie.seriesId && !hasFreeMaster) {
+      await this.markMovieFailed(movie, actor, [MOVIE_FREE_RENDITION_REQUIRED]);
+      throw new BadRequestException(MOVIE_FREE_RENDITION_REQUIRED);
+    }
     const durationSeconds =
       await this.videoDurationService.recoverHlsDurationSeconds(masterKey);
 
@@ -1150,7 +1159,10 @@ export class UploadsService {
     // 1. Structure. A rejected bundle costs nothing but its staging.
     const { originalPath, renditions, subtitlePaths, errors } =
       this.parseBundleStructure(dto.relativePaths);
-    if (errors.length > 0 || originalPath === null) {
+    if (!movie.seriesId && renditions.length > 0 && !renditions.some(isFreeMovieRendition)) {
+      errors.push(MOVIE_FREE_RENDITION_REQUIRED);
+    }
+    if (errors.length > 0) {
       await this.minioService.deleteByPrefix(stagingPrefix);
       throw new BadRequestException(
         `Cannot replace — invalid bundle structure: ${errors.join('; ')}`,
@@ -1168,7 +1180,6 @@ export class UploadsService {
     // a HEAD per file here and another inside every copy.
     const toCheck = Array.from(
       new Set([
-        originalPath,
         MASTER_RELATIVE_PATH,
         ...renditions.map((r) => `hls/${r}/index.m3u8`),
         ...subtitlePaths,
@@ -1195,10 +1206,10 @@ export class UploadsService {
     // 3. Snapshot before anything is written: the title's current keys (so
     // step 7 can delete exactly the stale ones) and the rows for the audit.
     const videoPrefix = `${this.storageService.videoKeyPrefix(movieId)}/`;
-    const subtitlePrefix = `${this.storageService.subtitleSourcePrefix(movieId)}/`;
+    const legacySubtitlePrefix = `${this.storageService.legacySubtitleSourcePrefix(movieId)}/`;
     const oldKeys = new Set<string>([
       ...(await this.minioService.listKeys(videoPrefix)),
-      ...(await this.minioService.listKeys(subtitlePrefix)),
+      ...(await this.minioService.listKeys(legacySubtitlePrefix)),
     ]);
     const oldSubtitles = video
       ? await this.prisma.subtitle.findMany({
@@ -1235,7 +1246,7 @@ export class UploadsService {
     // videos/<movieId>/hls/v-<tag>/ folder — see replaceDestinationKey for
     // why it can never go over the old keys — while the original and the
     // subtitle sources take the SAME key the "movie" registry entry gives a
-    // fresh upload (subtitles leave videos/ for subtitles/<movieId>/). The
+    // fresh upload (including videos/<movieId>/subtitles/). The
     // old package is untouched until step 6 points the row at the new one,
     // so the title keeps playing throughout; the master goes last so a
     // player can only see a master whose every referenced file already
@@ -1243,6 +1254,7 @@ export class UploadsService {
     // catch (a retry mints a new tag, and the half-written folder is swept
     // as stale by the retry's own step 7, being none of ITS final keys).
     const versionTag = this.hlsVersionTag();
+    const masterKey = this.storageService.hlsMasterKey(movieId, versionTag);
     const newFinalKeys = new Set<string>();
     let copiedObjects = 0;
     const copyOne = async (relativePath: string) => {
@@ -1274,6 +1286,10 @@ export class UploadsService {
         await runPool(phase, REPLACE_COPY_CONCURRENCY, copyOne);
       }
       await copyOne(MASTER_RELATIVE_PATH);
+      const hasFreeMaster = await this.minioService.syncFreeMovieMaster(masterKey);
+      if (!movie.seriesId && !hasFreeMaster) {
+        throw new BadRequestException(MOVIE_FREE_RENDITION_REQUIRED);
+      }
     } catch (error) {
       const failedKey =
         error instanceof ReplaceCopyError ? error.key : '(unknown)';
@@ -1319,12 +1335,12 @@ export class UploadsService {
           ...(movie.seriesId ? { seriesId: movie.seriesId } : {}),
         },
       });
+      if (error instanceof BadRequestException) throw error;
       throw new BadGatewayException(failureReason);
     }
 
     // 5. Runtime from the HLS now at the FINAL (versioned) master key. Never
     // throws.
-    const masterKey = this.storageService.hlsMasterKey(movieId, versionTag);
     const durationSeconds =
       await this.videoDurationService.recoverHlsDurationSeconds(masterKey);
 
@@ -1335,10 +1351,10 @@ export class UploadsService {
     // playlistPath point into the versioned package — this row is the only
     // record of which package is live (playback, diagnosis and the subtitle
     // publisher all read the paths from here, never rebuild them).
-    const originalKey = this.bundleKey(movieId, originalPath);
+    const originalKey = originalPath ? this.bundleKey(movieId, originalPath) : null;
     const videoData = {
       status: VideoStatus.READY,
-      originalFilename: basename(originalPath),
+      originalFilename: originalPath ? basename(originalPath) : null,
       originalPath: originalKey,
       hlsMasterPath: masterKey,
       renditions: renditions.map((resolution) => ({
@@ -1610,29 +1626,27 @@ export class UploadsService {
 
   /**
    * The fixed folder-structure contract the other PC's output must follow:
-   *   original.<ext>, hls/master.m3u8, hls/<resolution>/index.m3u8 (for any
-   *   of the known renditions), subtitles/<name>.<srt|vtt|ass> (optional).
+   *   hls/master.m3u8 and hls/<resolution>/index.m3u8 for at least one known
+   *   rendition. original.<ext> and subtitles/<name>.<srt|vtt|ass> are optional.
    * relativePaths already carry the "hls/" prefix for the master playlist
    * and every rendition — see stripDirectoryRoot()/the admin page, which
    * maps the single selected root folder onto this exact contract; where
    * each path then LANDS is ResourceUploadTypeRegistry's decision, not this
-   * function's (a subtitle leaves the videos/ namespace, the rest do not).
+   * function's (subtitle source names are flattened to their basenames).
    */
   private parseBundleStructure(relativePaths: string[]): BundleStructure {
     const set = new Set(relativePaths);
     const errors: string[] = [];
 
-    // Exactly one original, whatever its container. Two would be ambiguous
+    // A bundle may carry an original in any supported container. Two would be ambiguous
     // — both map to videos/<movieId>/original.<ext>, so the Video row would
     // record one while the other sat there unreferenced.
     const originals = relativePaths.filter((p) =>
       ORIGINAL_FILENAME_PATTERN.test(p),
     );
-    if (originals.length === 0) {
-      errors.push('original.<ext> is missing from the bundle root');
-    } else if (originals.length > 1) {
+    if (originals.length > 1) {
       errors.push(
-        `the bundle root has more than one original file (${originals.join(', ')}) — exactly one is expected`,
+        `the bundle root has more than one original file (${originals.join(', ')}) — only one can be archived`,
       );
     }
 
@@ -1654,7 +1668,7 @@ export class UploadsService {
     );
 
     // A subtitle source is stored under its own FILENAME
-    // (subtitles/<movieId>/english.vtt), so two tracks sharing a basename
+    // (videos/<movieId>/subtitles/english.vtt), so two tracks sharing a basename
     // would silently overwrite each other and the second Subtitle row would
     // point at the first one's bytes. Caught here, before a single byte is
     // uploaded, rather than after. Compared case-insensitively: the
@@ -1770,7 +1784,11 @@ export class UploadsService {
 
     let inputPath: string;
     try {
-      inputPath = await this.resolveOriginalForReprocessing(movieId, video);
+      inputPath = await this.resolveOriginalForReprocessing(
+        movieId,
+        video.originalPath,
+        video.originalFilename,
+      );
     } catch (error) {
       this.processingService.release(video.id);
       throw error;
@@ -1823,26 +1841,27 @@ export class UploadsService {
    */
   private async resolveOriginalForReprocessing(
     movieId: string,
-    video: { originalPath: string; originalFilename: string },
+    originalPath: string,
+    originalFilename: string | null,
   ): Promise<string> {
-    if (await this.pathExistsLocally(video.originalPath)) {
-      return video.originalPath;
+    if (await this.pathExistsLocally(originalPath)) {
+      return originalPath;
     }
 
     // A kept local original is swept after 24 h; the row then names a path
     // that is gone and was never a key the store could answer for — a
     // clear 400, not downloadFile's NoSuchKey 500. Scratch paths are
     // absolute (StorageService.root), object keys never are.
-    if (isAbsolute(video.originalPath)) {
+    if (isAbsolute(originalPath)) {
       throw new BadRequestException(
         'The original file is no longer on the server — a new upload is required',
       );
     }
 
-    const extension = extname(video.originalFilename) || '.mp4';
+    const extension = extname(originalFilename ?? '') || '.mp4';
     const localPath = this.storageService.originalVideoPath(movieId, extension);
     await this.storageService.ensureDir(this.storageService.videoDir(movieId));
-    await this.minioService.downloadFile(video.originalPath, localPath);
+    await this.minioService.downloadFile(originalPath, localPath);
     return localPath;
   }
 

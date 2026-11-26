@@ -55,6 +55,7 @@ const CACHE_SERVED_KEYS = [
   `videos/${ID}/hls/v-c6592c79/720p/segment_000.ts`,
   `videos/${ID}/hls/v-c6592c79/subs/${ID}.vtt`,
   `audio/${ID}/hls/master.m3u8`,
+  `videos/${ID}/subtitles/${ID}.srt`,
   `subtitles/${ID}/${ID}.srt`,
   `books/${ID}/${ID}/${ID}/pages/page-001.webp`,
   `ads/${ID}/v-c6592c79/video.mp4`,

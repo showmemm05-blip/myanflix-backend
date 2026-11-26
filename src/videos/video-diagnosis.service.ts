@@ -118,7 +118,7 @@ export class VideoDiagnosisService {
     });
 
     const originalCheck = await this.checkOriginal(video);
-    checks.push(originalCheck);
+    if (originalCheck) checks.push(originalCheck);
 
     const masterCheck = await this.checkMaster(video);
     checks.push(masterCheck);
@@ -170,7 +170,7 @@ export class VideoDiagnosisService {
       ok: checks.every((check) => check.ok),
       suggestedAction: this.suggest(
         video.status,
-        originalCheck.ok,
+        originalCheck?.ok ?? false,
         masterCheck.ok,
         mediaBroken,
       ),
@@ -207,7 +207,8 @@ export class VideoDiagnosisService {
     return 'none';
   }
 
-  private async checkOriginal(video: Video): Promise<DiagnosisCheck> {
+  private async checkOriginal(video: Video): Promise<DiagnosisCheck | null> {
+    if (video.originalPath === null && video.originalFilename === null) return null;
     const name = 'original_object';
     // A failed classic upload can leave originalPath as the LOCAL scratch
     // path it died with (archiving is the first pipeline step); that is not

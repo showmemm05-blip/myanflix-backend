@@ -94,14 +94,7 @@ export class CreateMovieDto {
   @Max(10)
   rating?: number;
 
-  /**
-   * Create-time default is Prisma `@default(SUBSCRIPTION)` (prisma/schema.prisma
-   * Movie.accessType). No class initializer on purpose: UpdateMovieDto =
-   * PartialType(CreateMovieDto) inherits initializers (@nestjs/mapped-types
-   * type-helpers.utils inheritPropertyInitializers) and the global transform
-   * pipe (src/app.module.ts) would inject the value into every PUT that omits
-   * the field — see the precedent in src/subscriptions/dto/create-plan.dto.ts.
-   */
+  /** Accepted for older clients. Standalone movies are always stored as Free. */
   @IsOptional()
   @IsEnum(AccessType)
   accessType?: AccessType;

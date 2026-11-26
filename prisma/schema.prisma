@@ -732,7 +732,7 @@ model Movie {
   /// For an episode (seriesId set), this is vestigial and never consulted —
   /// access is always inherited from the parent series' own accessType, the
   /// same way isPremium used to be inherited before this field existed.
-  accessType    AccessType       @default(SUBSCRIPTION)
+  accessType    AccessType       @default(FREE)
   status        MovieStatus      @default(DRAFT)
   /// Set only for episodes — null means a standalone movie.
   seriesId      String?
@@ -1206,8 +1206,8 @@ model BookReadingProgress {
 model Video {
   id               String      @id @default(uuid())
   movieId          String
-  originalFilename String
-  originalPath     String
+  originalFilename String?
+  originalPath     String?
   duration         Int? // seconds, populated after ffprobe inspection
   resolution       String? // source resolution, e.g. "1920x1080"
   status           VideoStatus @default(UPLOADING)
@@ -1235,14 +1235,9 @@ model Subtitle {
   language  String // e.g. "en", "my"
   label     String // e.g. "English", "Myanmar"
   format    SubtitleFormat
-  /// MinIO key of the uploaded SOURCE file, always foldered by the OWNING
-  /// MOVIE: subtitles/<movieId>/<filename>. A single upload names the file
-  /// after this row's id (subtitles/<movieId>/<subtitleId>.srt — a video can
-  /// have more than one track per language, so the language is not unique);
-  /// an external bundle keeps the operator's own basename
-  /// (subtitles/<movieId>/english.vtt), which is how they identify the
-  /// track. Keying by movie is what lets the one `subtitles/<movieId>` scope
-  /// sign every track /stream hands out, whichever path uploaded it.
+  /// Uploaded source at videos/<movieId>/subtitles/<filename>.
+  /// Single uploads use the subtitle id; folder uploads keep the basename.
+  /// Rows from before the move may still reference subtitles/<movieId>/.
   objectKey String
   isDefault Boolean        @default(false)
   createdAt DateTime       @default(now())
@@ -1275,8 +1270,7 @@ model UploadSession {
   /// relativePath onto, and does nothing else — no Video row, no
   /// processVideo() call. That mapping is NOT a plain join: video assets land
   /// under `videos/<movieId>/<relativePath>`, but a "subtitles/" path is a
-  /// SOURCE file and is routed out of the video prefix to
-  /// `subtitles/<movieId>/<basename>`.
+  /// source file and is stored at `videos/<movieId>/subtitles/<basename>`.
   relativePath String?
   createdAt    DateTime     @default(now())
   updatedAt    DateTime     @updatedAt

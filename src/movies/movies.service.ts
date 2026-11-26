@@ -706,6 +706,7 @@ export class MoviesService {
         ...this.withNormalizedOptionalMetadata(
           this.withCanonicalImageUrls(data),
         ),
+        accessType: AccessType.FREE,
         categories: categoryIds
           ? { connect: categoryIds.map((id) => ({ id })) }
           : undefined,
@@ -801,7 +802,7 @@ export class MoviesService {
         language: inherited?.language ?? '',
         releaseYear: bornYear,
         duration: options?.duration ?? 0,
-        accessType: AccessType.SUBSCRIPTION,
+        accessType: series ? AccessType.SUBSCRIPTION : AccessType.FREE,
         status: MovieStatus.UPLOADING,
         seriesId: series?.seriesId,
         seasonNumber: series?.seasonNumber,
@@ -852,6 +853,7 @@ export class MoviesService {
         ...this.withNormalizedOptionalMetadata(
           this.withCanonicalImageUrls(data),
         ),
+        ...(!before.seriesId ? { accessType: AccessType.FREE } : {}),
         categories: categoryIds
           ? { set: categoryIds.map((cid) => ({ id: cid })) }
           : undefined,
@@ -947,19 +949,12 @@ export class MoviesService {
     });
 
     try {
-      // Two prefixes own every byte of a title, both keyed by the movie id:
-      // videos/<id>/ is the original plus the whole generated HLS package
-      // (renditions and hls/subs/), and subtitles/<id>/ is every uploaded
-      // subtitle SOURCE, from the single upload and the bulk bundle alike.
-      // No per-subtitle loop and no de-dupe guard: sources used to be split
-      // across two rival namespaces, one of them nested inside videos/<id>/,
-      // and telling them apart by key shape was the only way not to delete
-      // the same object twice.
+      // Sweep the movie tree and any remaining sources from the old layout.
       await this.minioService.deleteByPrefix(
         `${this.storageService.videoKeyPrefix(id)}/`,
       );
       await this.minioService.deleteByPrefix(
-        `${this.storageService.subtitleSourcePrefix(id)}/`,
+        `${this.storageService.legacySubtitleSourcePrefix(id)}/`,
       );
 
       for (const url of [movie.posterUrl, movie.coverUrl, movie.thumbnailUrl]) {

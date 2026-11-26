@@ -15,13 +15,18 @@ import {
 } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { MinioService } from '../common/storage/minio.service';
+import {
+  MOVIE_RENDITIONS,
+  freeMovieMasterKey,
+  isFreeMovieRendition,
+} from '../common/storage/free-movie-playlist';
 import { TrackingService } from '../tracking/tracking.service';
 import type { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 
 export interface CreateVideoInput {
   movieId: string;
-  originalFilename: string;
-  originalPath: string;
+  originalFilename: string | null;
+  originalPath: string | null;
 }
 
 export interface RenditionInfo {
@@ -157,51 +162,44 @@ export class VideosService {
   ): Promise<{
     playlistUrl: string;
     qualities: StreamQualityInfo[];
+    maxVideoHeight: 480 | 1080;
+    upgradeQuality: string | null;
     subtitles: SubtitleInfo[];
   }> {
-    // Only the fields the two checks below read: the publish rule
-    // (status, seriesId, series.status) and the access rule (accessType,
-    // series.accessType) — not the whole movie and series rows.
+    // Standalone movies are free. Episodes use the access rule of their series.
     const movie = await this.prisma.movie.findUnique({
       where: { id: movieId },
       select: {
         status: true,
-        accessType: true,
         seriesId: true,
         series: { select: { status: true, accessType: true } },
       },
     });
     if (!movie) throw new NotFoundException('Movie not found');
 
+    let premiumExpiry: Date | undefined;
     if (role === Role.USER) {
       if (VideosService.isHiddenFromViewers(movie)) {
         throw new NotFoundException('Movie not found');
       }
 
-      // Episodes inherit access from the parent series — one active
-      // subscription unlocks every episode, including ones added later. The
-      // episode's own accessType is irrelevant by design.
-      const accessType = movie.series
-        ? movie.series.accessType
-        : movie.accessType;
-
-      if (accessType === AccessType.SUBSCRIPTION) {
-        const activeSubscription = await this.prisma.userSubscription.findFirst(
-          {
-            where: { userId, expiresAt: { gt: new Date() } },
-          },
+      const activeSubscription = await this.prisma.userSubscription.findFirst({
+        where: { userId, expiresAt: { gt: new Date() } },
+        orderBy: { expiresAt: 'desc' },
+        select: { expiresAt: true },
+      });
+      premiumExpiry = activeSubscription?.expiresAt;
+      if (
+        movie.series?.accessType === AccessType.SUBSCRIPTION &&
+        !activeSubscription
+      ) {
+        throw new ForbiddenException(
+          'An active subscription is required to start streaming',
         );
-        if (!activeSubscription) {
-          throw new ForbiddenException(
-            'An active subscription is required to start streaming',
-          );
-        }
       }
     }
 
-    // Loaded only AFTER the checks above passed, so the 404-before-403 order
-    // and the subscription gate are unchanged. The latest video and its
-    // subtitles come back in one query (they used to be two).
+    // Load the media after checking whether the viewer can open the title.
     const video = await this.prisma.video.findFirst({
       where: { movieId },
       orderBy: { createdAt: 'desc' },
@@ -210,22 +208,38 @@ export class VideosService {
     if (!video || video.status !== VideoStatus.READY || !video.hlsMasterPath) {
       throw new NotFoundException('This movie is not ready for streaming yet');
     }
-    const subtitles = video.subtitles;
+    const isFree = role === Role.USER && !premiumExpiry;
+    const masterKey = isFree
+      ? freeMovieMasterKey(video.hlsMasterPath)
+      : video.hlsMasterPath;
+    if (isFree && !(await this.minioService.objectExists(masterKey))) {
+      throw new NotFoundException(
+        'This title has no playback renditions for the Free plan',
+      );
+    }
+    const grant = isFree
+      ? { tier: '480p' as const }
+      : { tier: '1080p' as const, expiresAt: premiumExpiry };
+    const renditions = this.getPlayableRenditions(
+      video.renditions,
+      video.hlsMasterPath,
+    );
+    const allowed = isFree
+      ? renditions.filter(({ resolution }) => isFreeMovieRendition(resolution))
+      : renditions;
 
     return {
-      // signedPlaybackUrl: follows the host the client called the API on
-      // (so streaming survives the machine changing networks) AND carries
-      // the expiring path token the cache server insists on — the
-      // subscription check above is what earns the token, so it is the
-      // only thing standing between an unsubscribed viewer and the bytes.
-      playlistUrl: this.minioService.signedPlaybackUrl(video.hlsMasterPath),
-      // The same ladder the master adapts between, addressable one rung at a
-      // time — this is what lets a client pin a quality. Every rung lives under
-      // the master's own `videos/<id>/hls` scope, so it is the same token with
-      // one path component swapped; nothing new is signed and the cache server
-      // learns nothing.
-      qualities: this.buildQualities(video.renditions),
-      subtitles: subtitles.map((s) => ({
+      playlistUrl: this.minioService.signedPlaybackUrl(masterKey, grant),
+      qualities: allowed.map(({ resolution, playlistPath }) => ({
+        label: resolution,
+        url: this.minioService.signedPlaybackUrl(playlistPath, grant),
+      })),
+      maxVideoHeight: isFree ? 480 : 1080,
+      upgradeQuality: isFree
+        ? (renditions.find(({ resolution }) => !isFreeMovieRendition(resolution))
+            ?.resolution ?? null)
+        : null,
+      subtitles: video.subtitles.map((s) => ({
         id: s.id,
         language: s.language,
         label: s.label,
@@ -236,63 +250,25 @@ export class VideosService {
     };
   }
 
-  /**
-   * Turns the stored rendition list into signed, playable rungs.
-   *
-   * `Video.renditions` is a Json column, so what comes back is whatever was
-   * written into it — this mapper is therefore TOTAL: a missing column, a
-   * non-array, a malformed entry or a path that cannot be signed each drop out
-   * quietly instead of failing the whole playback bootstrap. A title with no
-   * usable rungs honestly reports an empty list, and the clients then offer no
-   * quality control at all.
-   *
-   * Sorted best-first HERE because the two producers disagree about order:
-   * the transcode path writes RENDITION_TIERS order (1080p→240p) while the
-   * bulk-upload path writes KNOWN_RENDITIONS order (240p→1080p). Sorting once,
-   * server-side, is what stops every client inventing its own answer.
-   */
-  private buildQualities(renditions: unknown): StreamQualityInfo[] {
+  /** Only publish known renditions from the current movie package. */
+  private getPlayableRenditions(renditions: unknown, masterKey: string): RenditionInfo[] {
     if (!Array.isArray(renditions)) return [];
 
-    const qualities: StreamQualityInfo[] = [];
+    const packagePrefix = masterKey.slice(0, masterKey.lastIndexOf('/') + 1);
+    const resolutions = new Set<string>();
     for (const entry of renditions) {
-      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) {
-        continue;
-      }
-      const { resolution, playlistPath } = entry as {
-        resolution?: unknown;
-        playlistPath?: unknown;
-      };
-      if (typeof resolution !== 'string' || resolution.trim() === '') continue;
-      if (typeof playlistPath !== 'string' || playlistPath.trim() === '') {
-        continue;
-      }
-
-      try {
-        qualities.push({
-          label: resolution,
-          url: this.minioService.signedPlaybackUrl(playlistPath),
-        });
-      } catch (error: unknown) {
-        // A path outside a signable scope throws (StreamKeyNotSignable) — a
-        // legacy row, or the LOCAL ffmpeg output path the transcoder holds
-        // before the upload rewrites it. One unplayable rung must never cost
-        // the viewer the whole stream.
-        this.logger.warn(
-          `Skipping unsignable rendition "${resolution}" (${playlistPath}): ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
+      if (typeof entry !== 'object' || entry === null) continue;
+      const { resolution, playlistPath } = entry as Partial<RenditionInfo>;
+      if (
+        resolution && MOVIE_RENDITIONS.some((known) => known === resolution) &&
+        playlistPath === `${packagePrefix}${resolution}/index.m3u8`
+      ) {
+        resolutions.add(resolution);
       }
     }
-
-    // An unparseable label sorts last and, the sort being stable, keeps its
-    // place among its own kind.
-    const height = (label: string): number => {
-      const match = /(\d+)/.exec(label);
-      return match ? Number(match[1]) : -1;
-    };
-    return qualities.sort((a, b) => height(b.label) - height(a.label));
+    return [...resolutions]
+      .sort((a, b) => parseInt(b, 10) - parseInt(a, 10))
+      .map((resolution) => ({ resolution, playlistPath: `${packagePrefix}${resolution}/index.m3u8` }));
   }
 
   /**

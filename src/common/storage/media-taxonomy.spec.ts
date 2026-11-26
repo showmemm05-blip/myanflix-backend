@@ -130,7 +130,7 @@ describe('STREAM_SCOPE_PATTERNS', () => {
           new RegExp(`^(${mediaClass.scopePattern!.key})/(.+)$`).source,
       ),
     );
-    expect(STREAM_SCOPE_PATTERNS).toHaveLength(5);
+    expect(STREAM_SCOPE_PATTERNS).toHaveLength(6);
   });
 
   it('captures the scope prefix and the remainder separately', () => {
@@ -163,6 +163,7 @@ describe('NGINX_SCOPE_ALTERNATION', () => {
     expect(NGINX_SCOPE_ALTERNATION).toBe(
       'videos/[0-9a-f-]{36}/hls|' +
         'audio/[0-9a-f-]{36}/hls|' +
+        'videos/[0-9a-f-]{36}/subtitles|' +
         'subtitles/[0-9a-f-]{36}|' +
         'books/[0-9a-f-]{36}/[0-9a-f-]{36}/[0-9a-f-]{36}/pages|' +
         'ads/[0-9a-f-]{36}',
@@ -183,6 +184,7 @@ describe('NGINX_SCOPE_ALTERNATION', () => {
     for (const scope of [
       `videos/${ids[0]}/hls`,
       `audio/${ids[0]}/hls`,
+      `videos/${ids[0]}/subtitles`,
       `subtitles/${ids[0]}`,
       `books/${ids[1]}/${ids[2]}/${ids[3]}/pages`,
     ]) {
@@ -192,7 +194,6 @@ describe('NGINX_SCOPE_ALTERNATION', () => {
       ).toBe(true);
     }
     for (const scope of [
-      `videos/${ids[0]}/subtitles`,
       `videos/${ids[0]}/original.mp4`,
       'images/movie/x.jpg',
       `documents/books/${ids[1]}`,

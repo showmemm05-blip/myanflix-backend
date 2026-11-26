@@ -42,6 +42,7 @@ describe('ProcessingService', () => {
     objectExists: jest.Mock;
     uploadFile: jest.Mock;
     uploadDirectory: jest.Mock;
+    syncFreeMovieMaster: jest.Mock;
   };
   let hlsSubtitlesService: { publishForVideo: jest.Mock };
   let audit: { record: jest.Mock };
@@ -89,6 +90,7 @@ describe('ProcessingService', () => {
     minioService = {
       objectExists: jest.fn().mockResolvedValue(false),
       uploadFile: jest.fn().mockResolvedValue(undefined),
+      syncFreeMovieMaster: jest.fn().mockResolvedValue(true),
       uploadDirectory: jest.fn().mockResolvedValue(undefined),
     };
     hlsSubtitlesService = {
