@@ -35,7 +35,7 @@ import {
   depositVerificationWhere,
 } from './deposit-admin-query';
 import {
-  BANK_TRANSACTION_LINK_INCLUDE,
+  DEPOSIT_BANK_TRANSACTION_INCLUDE,
   countRecentDepositsByUser,
   depositVerificationPayload,
   findDepositTwins,
@@ -497,7 +497,7 @@ export class DepositsService {
     if (ids.length === 0) return;
     const rows = await this.prisma.deposit.findMany({
       where: { id: { in: [...ids] } },
-      include: BANK_TRANSACTION_LINK_INCLUDE,
+      include: DEPOSIT_BANK_TRANSACTION_INCLUDE,
     });
     for (const row of rows) {
       this.realtimeGateway.notifyAdminsDepositVerificationUpdated(
@@ -568,7 +568,7 @@ export class DepositsService {
         take: limit,
         include: {
           user: { select: ADMIN_USER_SELECT },
-          ...BANK_TRANSACTION_LINK_INCLUDE,
+          ...DEPOSIT_BANK_TRANSACTION_INCLUDE,
         },
       }),
       this.prisma.deposit.count({ where }),
@@ -693,7 +693,7 @@ export class DepositsService {
       where: { id: { in: ids } },
       include: {
         user: { select: ADMIN_USER_SELECT },
-        ...BANK_TRANSACTION_LINK_INCLUDE,
+        ...DEPOSIT_BANK_TRANSACTION_INCLUDE,
       },
     });
     const byId = new Map(rows.map((row) => [row.id, row]));
@@ -715,7 +715,7 @@ export class DepositsService {
       where: { id: depositId },
       include: {
         user: { select: ADMIN_USER_SELECT },
-        ...BANK_TRANSACTION_LINK_INCLUDE,
+        ...DEPOSIT_BANK_TRANSACTION_INCLUDE,
       },
     });
     if (!deposit) throw new NotFoundException('Deposit not found');
@@ -894,7 +894,7 @@ export class DepositsService {
         where: { id: depositId },
         include: {
           user: { select: ADMIN_USER_SELECT },
-          ...BANK_TRANSACTION_LINK_INCLUDE,
+          ...DEPOSIT_BANK_TRANSACTION_INCLUDE,
         },
       });
       const wallet = await tx.wallet.findUniqueOrThrow({
@@ -1165,7 +1165,7 @@ export class DepositsService {
           where: { id: deposit.id },
           include: {
             user: { select: ADMIN_USER_SELECT },
-            ...BANK_TRANSACTION_LINK_INCLUDE,
+            ...DEPOSIT_BANK_TRANSACTION_INCLUDE,
           },
         });
         const wallet = await tx.wallet.findUniqueOrThrow({
@@ -1316,7 +1316,7 @@ export class DepositsService {
         where: { id: depositId },
         include: {
           user: { select: ADMIN_USER_SELECT },
-          ...BANK_TRANSACTION_LINK_INCLUDE,
+          ...DEPOSIT_BANK_TRANSACTION_INCLUDE,
         },
       });
 
@@ -1455,7 +1455,7 @@ export class DepositsService {
         },
         include: {
           user: { select: ADMIN_USER_SELECT },
-          ...BANK_TRANSACTION_LINK_INCLUDE,
+          ...DEPOSIT_BANK_TRANSACTION_INCLUDE,
         },
       });
 
@@ -1602,7 +1602,7 @@ export class DepositsService {
         data,
         include: {
           user: { select: ADMIN_USER_SELECT },
-          ...BANK_TRANSACTION_LINK_INCLUDE,
+          ...DEPOSIT_BANK_TRANSACTION_INCLUDE,
         },
       });
 
@@ -1762,6 +1762,7 @@ export class DepositsService {
       bankTransaction?: {
         id: string;
         counterparty?: string | null;
+        counterpartyAccount?: string | null;
         deviceSerial?: string | null;
       } | null;
     },
@@ -1797,6 +1798,7 @@ export class DepositsService {
       // M-16: the bank's "from" name, beside the depositor's own name in
       // the verification dialog. Staff only — a user never sees it.
       bankCounterparty: deposit.bankTransaction?.counterparty ?? null,
+      bankCounterpartyAccount: deposit.bankTransaction?.counterpartyAccount ?? null,
       // SEC-004: which phone captured the transfer — the dialog's "posted
       // by phone" line. Staff only.
       bankDeviceSerial: deposit.bankTransaction?.deviceSerial ?? null,

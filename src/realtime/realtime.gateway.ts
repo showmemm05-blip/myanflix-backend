@@ -137,6 +137,7 @@ export interface DepositVerificationPayload {
   bankTransactionId: string | null;
   /** The bank's "from" name (M-16) — beside the depositor's own name in the dialog. */
   bankCounterparty: string | null;
+  bankCounterpartyAccount?: string | null;
   /** The phone that captured that row (SEC-004) — the dialog's "posted by phone" line. */
   bankDeviceSerial: string | null;
 }

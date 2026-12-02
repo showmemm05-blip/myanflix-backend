@@ -67,6 +67,7 @@ export interface StoreBankEventInput extends NormalizedBankEvent {
   currency: string;
   postedAt: Date | null;
   counterparty: string | null;
+  counterpartyAccount?: string;
   detailStatus: string | null;
 }
 
@@ -118,11 +119,40 @@ export async function storeTransaction(
   tx: Prisma.TransactionClient,
   audit: AuditService,
   input: StoreBankEventInput,
-): Promise<{ row: BankTransaction; created: boolean }> {
+): Promise<{
+  row: BankTransaction;
+  created: boolean;
+  senderAccountAdded?: boolean;
+}> {
   const existing = await tx.bankTransaction.findUnique({
     where: { idempotencyKey: input.idempotencyKey },
   });
-  if (existing) return { row: existing, created: false };
+  if (existing) {
+    // A receipt can arrive after its notification. Fill the sender account once
+    // and require the same account, full code, amount, and bank time.
+    if (
+      input.counterpartyAccount &&
+      !existing.counterpartyAccount &&
+      existing.paymentAccountId === input.paymentAccountId &&
+      existing.direction === directionOf(input.direction) &&
+      existing.txCode === input.txCode &&
+      existing.amount.equals(input.amount) &&
+      existing.occurredAt.getTime() === input.occurredAt.getTime()
+    ) {
+      const updated = await tx.bankTransaction.updateMany({
+        where: { id: existing.id, counterpartyAccount: null },
+        data: { counterpartyAccount: input.counterpartyAccount },
+      });
+      if (updated.count === 1) {
+        return {
+          row: { ...existing, counterpartyAccount: input.counterpartyAccount },
+          created: false,
+          senderAccountAdded: true,
+        };
+      }
+    }
+    return { row: existing, created: false };
+  }
 
   const row = await tx.bankTransaction.create({
     data: {
@@ -139,6 +169,9 @@ export async function storeTransaction(
       // (a phone-monitor from before this table does not send postedAt).
       postedAt: input.postedAt ?? input.occurredAt,
       counterparty: input.counterparty,
+      ...(input.counterpartyAccount && {
+        counterpartyAccount: input.counterpartyAccount,
+      }),
       detailStatus: input.detailStatus,
     },
   });

@@ -1087,6 +1087,50 @@ describe('Deposits (e2e)', () => {
       expect((await bindingRow())!.rejectedCount).toBe(0);
     });
 
+    it('stores a payment burst individually and exposes a later sender-account detail to staff', async () => {
+      const first = await newDepositor();
+      const second = await newDepositor();
+      const firstId = await submitDeposit(first.token, '008091', 2300);
+      const secondId = await submitDeposit(second.token, '008092', 2300);
+      const events = [
+        receivedEvent('008091', 2300),
+        {
+          ...receivedEvent('008092', 2300),
+          counterpartyAccount: '09000000002',
+        },
+        receivedEvent('008093', 2300),
+      ];
+      const posted = await postEvents(MONITOR, events).expect(201);
+      expect(posted.body.data.results).toMatchObject([
+        { outcome: 'matched', depositId: firstId },
+        { outcome: 'matched', depositId: secondId },
+        { outcome: 'stored_unmatched' },
+      ]);
+      expect((await adminView(secondId)).bankCounterpartyAccount).toBe(
+        '09000000002',
+      );
+      expect((await adminView(firstId)).bankCounterpartyAccount).toBeNull();
+
+      const replay = await postEvents(MONITOR, [
+        { ...events[0], counterpartyAccount: '09000000001' },
+        events[1],
+        events[2],
+      ]).expect(201);
+      expect(
+        replay.body.data.results.map(
+          (result: { transactionId: string }) => result.transactionId,
+        ),
+      ).toEqual(
+        posted.body.data.results.map(
+          (result: { transactionId: string }) => result.transactionId,
+        ),
+      );
+      const firstView = await adminView(firstId);
+      expect(firstView.bankCounterpartyAccount).toBe('09000000001');
+      expect(firstView.receivingAccountNumber).toBeNull();
+      expect(firstView.status).toBe('PENDING');
+    });
+
     it('a second monitor gets 401 DEVICE_SERIAL_REJECTED on every route, is noted for the card and audited as bank_events.rejected_device — the pinned monitor is unaffected', async () => {
       const calls = [
         postEvents(OTHER_MONITOR, [receivedEvent('003002', 1000)]),

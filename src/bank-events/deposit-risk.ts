@@ -265,6 +265,7 @@ export function depositVerificationPayload(
     bankTransaction?: {
       id: string;
       counterparty?: string | null;
+      counterpartyAccount?: string | null;
       deviceSerial?: string | null;
     } | null;
   },
@@ -284,6 +285,7 @@ export function depositVerificationPayload(
     hasBankScreenshot: row.receivingScreenshotKey !== null,
     bankTransactionId: row.bankTransaction?.id ?? null,
     bankCounterparty: row.bankTransaction?.counterparty ?? null,
+    bankCounterpartyAccount: row.bankTransaction?.counterpartyAccount ?? null,
     bankDeviceSerial: row.bankTransaction?.deviceSerial ?? null,
   };
 }
@@ -298,5 +300,15 @@ export function depositVerificationPayload(
 export const BANK_TRANSACTION_LINK_INCLUDE = {
   bankTransaction: {
     select: { id: true, counterparty: true, deviceSerial: true },
+  },
+} as const;
+
+/** The staff deposit view also carries the receipt’s sender account. */
+export const DEPOSIT_BANK_TRANSACTION_INCLUDE = {
+  bankTransaction: {
+    select: {
+      ...BANK_TRANSACTION_LINK_INCLUDE.bankTransaction.select,
+      counterpartyAccount: true,
+    },
   },
 } as const;

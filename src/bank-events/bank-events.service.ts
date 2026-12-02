@@ -25,7 +25,7 @@ import type { BankEventResult } from './bank-event.types';
 import { applyReceivedEvent } from './deposit-matcher';
 import { applySentEvent } from './withdrawal-matcher';
 import {
-  BANK_TRANSACTION_LINK_INCLUDE,
+  DEPOSIT_BANK_TRANSACTION_INCLUDE,
   clearDepositScreenshotReason,
   depositVerificationPayload,
 } from './deposit-risk';
@@ -180,6 +180,10 @@ export class BankEventsService implements OnModuleInit, OnModuleDestroy {
       occurredAt: new Date(dto.occurredAt),
       postedAt: dto.postedAt ? new Date(dto.postedAt) : null,
       counterparty: dto.counterparty ?? null,
+      ...(dto.direction === 'received' &&
+        dto.counterpartyAccount && {
+          counterpartyAccount: dto.counterpartyAccount,
+        }),
       detailStatus: dto.detailStatus ?? null,
     };
 
@@ -226,7 +230,11 @@ export class BankEventsService implements OnModuleInit, OnModuleDestroy {
     tx: Prisma.TransactionClient,
     input: StoreBankEventInput,
   ): Promise<ProcessedEvent> {
-    const { row, created } = await storeTransaction(tx, this.audit, input);
+    const { row, created, senderAccountAdded } = await storeTransaction(
+      tx,
+      this.audit,
+      input,
+    );
     const base = {
       transactionId: row.id,
       created,
@@ -238,6 +246,10 @@ export class BankEventsService implements OnModuleInit, OnModuleDestroy {
       return {
         ...base,
         result: await this.alreadyStoredResult(tx, row),
+        touchedDepositIds:
+          senderAccountAdded && row.linkedDepositId
+            ? [row.linkedDepositId]
+            : [],
         transactionChanged: false,
       };
     }
@@ -593,7 +605,7 @@ export class BankEventsService implements OnModuleInit, OnModuleDestroy {
         receivingTransactionCode: true,
         receivingTransactionAt: true,
         receivingScreenshotKey: true,
-        ...BANK_TRANSACTION_LINK_INCLUDE,
+        ...DEPOSIT_BANK_TRANSACTION_INCLUDE,
       },
     });
     for (const row of rows) {

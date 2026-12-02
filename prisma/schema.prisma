@@ -1728,6 +1728,7 @@ model BankTransaction {
   /// The notification's post time (phone), kept for the audit trail.
   postedAt           DateTime
   counterparty       String?
+  counterpartyAccount String?                 @db.VarChar(26)
   /// Private object key documents/bank-screenshots/transactions/<id>/<key>.png
   /// — never a URL. When the row is linked, the deposit's/withdrawal's own
   /// screenshot column points at this SAME key (no copy).

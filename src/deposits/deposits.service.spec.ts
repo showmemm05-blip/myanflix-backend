@@ -684,7 +684,12 @@ describe('DepositsService', () => {
               },
             },
             bankTransaction: {
-              select: { id: true, counterparty: true, deviceSerial: true },
+              select: {
+                id: true,
+                counterparty: true,
+                counterpartyAccount: true,
+                deviceSerial: true,
+              },
             },
           },
         }),
@@ -1042,7 +1047,12 @@ describe('DepositsService', () => {
               },
             },
             bankTransaction: {
-              select: { id: true, counterparty: true, deviceSerial: true },
+              select: {
+                id: true,
+                counterparty: true,
+                counterpartyAccount: true,
+                deviceSerial: true,
+              },
             },
           },
         }),
@@ -1610,7 +1620,12 @@ describe('DepositsService', () => {
               },
             },
             bankTransaction: {
-              select: { id: true, counterparty: true, deviceSerial: true },
+              select: {
+                id: true,
+                counterparty: true,
+                counterpartyAccount: true,
+                deviceSerial: true,
+              },
             },
           },
         }),
@@ -1717,7 +1732,12 @@ describe('DepositsService', () => {
             },
           },
           bankTransaction: {
-            select: { id: true, counterparty: true, deviceSerial: true },
+            select: {
+              id: true,
+              counterparty: true,
+              counterpartyAccount: true,
+              deviceSerial: true,
+            },
           },
         },
       });

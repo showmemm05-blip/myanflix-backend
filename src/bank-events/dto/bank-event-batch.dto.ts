@@ -105,6 +105,11 @@ export class BankEventDto {
   @MaxLength(200)
   counterparty?: string;
 
+  /** The sender’s full account number when explicitly shown on a receipt. */
+  @IsOptional()
+  @Matches(/^\+?\d{6,25}$/)
+  counterpartyAccount?: string;
+
   /** See BANK_EVENT_DETAIL_STATUSES. */
   @IsOptional()
   @IsIn(BANK_EVENT_DETAIL_STATUSES)
