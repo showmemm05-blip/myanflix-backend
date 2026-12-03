@@ -1443,7 +1443,7 @@ export class DepositsService {
           ...(dto.receivingAccountName != null && {
             receivingAccountName: dto.receivingAccountName,
           }),
-          ...(dto.receivingAccountNumber != null && {
+          ...(dto.receivingAccountNumber !== undefined && {
             receivingAccountNumber: dto.receivingAccountNumber,
           }),
           ...(dto.receivingTransactionCode !== undefined && {

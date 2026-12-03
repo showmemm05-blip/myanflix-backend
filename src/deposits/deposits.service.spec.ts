@@ -1802,6 +1802,41 @@ describe('DepositsService', () => {
       );
     });
 
+    it('clears a sender phone number without changing the linked destination account', async () => {
+      const stored = makeDeposit({
+        status: DepositStatus.APPROVED,
+        receivingAccountName: 'Sender',
+        receivingAccountNumber: '09999999999',
+        receivingPaymentAccountId: 'acct-1',
+        receivingTransactionCode: '000123',
+      });
+      prisma.deposit.findUnique.mockResolvedValue(stored);
+      prisma.deposit.update.mockResolvedValue({
+        ...stored,
+        receivingAccountNumber: null,
+        user: { id: 'user-1', username: 'john', phone: null },
+      });
+
+      const result = await service.updateReceivingAccount(
+        'deposit-1',
+        { receivingAccountNumber: null },
+        admin,
+      );
+
+      expect(prisma.deposit.update).toHaveBeenCalledWith(
+        expect.objectContaining({ data: { receivingAccountNumber: null } }),
+      );
+      expect(paymentAccountLedgerService.syncDepositLink).toHaveBeenCalledWith(
+        prisma,
+        stored,
+        'acct-1',
+        '000123',
+        'admin-1',
+      );
+      expect(result.receivingAccountName).toBe('Sender');
+      expect(result.receivingAccountNumber).toBeNull();
+    });
+
     it('links a catalog account from a paymentAccountId-only payload, leaving every stored free-text field untouched', async () => {
       // The state every freshly approved deposit is in: FROM-record fields
       // empty, but a stored transaction code from an older flow must survive.

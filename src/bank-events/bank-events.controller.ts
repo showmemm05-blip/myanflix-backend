@@ -18,6 +18,7 @@ import {
   MAX_BANK_SCREENSHOT_BYTES,
 } from './bank-events.service';
 import { BankEventBatchDto } from './dto/bank-event-batch.dto';
+import { BankEventStatusBatchDto } from './dto/bank-event-status.dto';
 import { BankScreenshotDto } from './dto/bank-screenshot.dto';
 import { RequireMachinePermission } from './machine-permissions';
 import { MachineTokenGuard } from './machine-token.guard';
@@ -51,6 +52,13 @@ export class BankEventsController {
   @Throttle({ [THROTTLER_DEFAULT]: { limit: 120, ttl: 60_000 } })
   match(@Body() dto: BankEventBatchDto) {
     return this.bankEventsService.processBatch(dto);
+  }
+
+  /** Refresh already-stored transactions without triggering a new match. */
+  @Post('status')
+  @Throttle({ [THROTTLER_DEFAULT]: { limit: 60, ttl: 60_000 } })
+  status(@Body() dto: BankEventStatusBatchDto) {
+    return this.bankEventsService.readStatuses(dto);
   }
 
   /** Multipart, after ANY stored reply, idempotent per event key. */

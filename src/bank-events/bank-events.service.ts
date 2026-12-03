@@ -35,6 +35,7 @@ import type {
   BankEventDto,
 } from './dto/bank-event-batch.dto';
 import type { BankScreenshotDto } from './dto/bank-screenshot.dto';
+import type { BankEventStatusBatchDto } from './dto/bank-event-status.dto';
 
 /**
  * A phone screencap PNG is 0.3–2 MB; 5 MB leaves headroom and stops a
@@ -144,6 +145,41 @@ export class BankEventsService implements OnModuleInit, OnModuleDestroy {
         .join(', ')}`,
     );
     return { results };
+  }
+
+  async readStatuses(dto: BankEventStatusBatchDto) {
+    const references = new Map(
+      dto.transactions.map(({ transactionId, idempotencyKey }) => [
+        transactionId,
+        idempotencyKey,
+      ]),
+    );
+    const rows = await this.prisma.bankTransaction.findMany({
+      where: { id: { in: [...references.keys()] }, direction: 'RECEIVED' },
+      select: {
+        id: true,
+        idempotencyKey: true,
+        state: true,
+        linkedDepositId: true,
+        linkedDeposit: { select: { matchStatus: true } },
+        screenshotKey: true,
+      },
+    });
+    return {
+      results: rows
+        .filter((row) => references.get(row.id) === row.idempotencyKey)
+        .map((row) => ({
+          transactionId: row.id,
+          idempotencyKey: row.idempotencyKey,
+          state:
+            row.state === 'MATCHED' && !row.linkedDepositId
+              ? 'UNMATCHED'
+              : row.state,
+          depositId: row.linkedDepositId,
+          matchStatus: row.linkedDeposit?.matchStatus ?? null,
+          screenshotWanted: row.screenshotKey === null,
+        })),
+    };
   }
 
   private async processOne(dto: BankEventDto): Promise<BankEventResult> {

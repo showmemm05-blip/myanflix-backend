@@ -83,6 +83,7 @@ describe('BankEventsService', () => {
     };
     bankTransaction: {
       findUnique: jest.Mock;
+      findMany: jest.Mock;
       create: jest.Mock;
       updateMany: jest.Mock;
     };
@@ -122,6 +123,7 @@ describe('BankEventsService', () => {
         findUnique: jest.fn((args: { where: Record<string, unknown> }) =>
           Promise.resolve('id' in args.where ? storedRow() : null),
         ),
+        findMany: jest.fn().mockResolvedValue([]),
         create: jest.fn().mockResolvedValue(storedRow()),
         updateMany: jest.fn().mockResolvedValue({ count: 1 }),
       },
@@ -162,6 +164,51 @@ describe('BankEventsService', () => {
 
     service = module.get(BankEventsService);
     accountEvents = module.get(PaymentAccountEvents);
+  });
+
+  it('reads the latest deposit status by transaction and event key without rematching', async () => {
+    prisma.bankTransaction.findMany.mockResolvedValue([
+      storedRow({
+        id: 'matched',
+        state: 'MATCHED',
+        linkedDepositId: 'deposit-1',
+        linkedDeposit: { matchStatus: 'MATCHED' },
+        screenshotKey: 'private-key',
+      }),
+      storedRow({
+        id: 'unlinked',
+        state: 'MATCHED',
+        linkedDepositId: null,
+        linkedDeposit: null,
+      }),
+      storedRow({ id: 'wrong-key', idempotencyKey: 'f'.repeat(64) }),
+    ]);
+    const { results } = await service.readStatuses({
+      transactions: [
+        { transactionId: 'matched', idempotencyKey: KEY },
+        { transactionId: 'unlinked', idempotencyKey: KEY },
+        { transactionId: 'wrong-key', idempotencyKey: KEY },
+      ],
+    });
+    expect(results).toEqual([
+      {
+        transactionId: 'matched',
+        idempotencyKey: KEY,
+        state: 'MATCHED',
+        depositId: 'deposit-1',
+        matchStatus: 'MATCHED',
+        screenshotWanted: false,
+      },
+      {
+        transactionId: 'unlinked',
+        idempotencyKey: KEY,
+        state: 'UNMATCHED',
+        depositId: null,
+        matchStatus: null,
+        screenshotWanted: true,
+      },
+    ]);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
   });
 
   describe('processBatch — permanent rejections happen before any transaction', () => {

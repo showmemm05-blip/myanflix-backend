@@ -9,7 +9,7 @@ import { IsNotEmpty, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'cl
  *
  * PATCH semantics throughout: every field is optional. An omitted
  * (undefined) field leaves the stored value untouched; nullable fields
- * (subname, transaction code, paymentAccountId) can be cleared with an
+ * (number, subname, transaction code, paymentAccountId) can be cleared with an
  * explicit null. This is what lets the admin's ReceivingAccountCell link a
  * catalog account with a `{ paymentAccountId }`-only body while
  * UserDepositAccountCell manages the free-text record independently —
@@ -42,7 +42,7 @@ export class UpdateReceivingAccountDto {
   @IsString()
   @IsNotEmpty()
   @MaxLength(60)
-  receivingAccountNumber?: string;
+  receivingAccountNumber?: string | null;
 
   /**
    * Last 6 characters of the transaction code only — alphanumeric, not
