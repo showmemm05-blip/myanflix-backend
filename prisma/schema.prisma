@@ -1662,6 +1662,7 @@ model Withdrawal {
   ledgerEntries          PaymentAccountTransaction[] @relation("WithdrawalLedgerEntries")
   /// Back-relation only — see Deposit.bankTransaction.
   bankTransaction        BankTransaction?            @relation("BankTransactionWithdrawal")
+  payoutPreparation      WithdrawalPayoutPreparation?
 
   @@index([userId, createdAt(sort: Desc)])
   @@index([status, createdAt(sort: Desc)])
@@ -1700,6 +1701,25 @@ model Withdrawal {
   /// Same role as deposits_matchStatus_createdAt_idx.
   @@index([matchStatus, createdAt])
   @@map("withdrawals")
+}
+
+model WithdrawalPayoutPreparation {
+  withdrawalId     String @id
+  paymentAccountId String
+  notes            String
+  state            String
+  reason           String?
+  attemptId        String @unique
+  receiptTxCode    String?
+  receiptKey       String?
+  updatedAt        DateTime @updatedAt
+
+  withdrawal     Withdrawal @relation(fields: [withdrawalId], references: [id], onDelete: Cascade)
+  paymentAccount PaymentAccount @relation(fields: [paymentAccountId], references: [id], onDelete: Cascade)
+
+  @@index([paymentAccountId, state, updatedAt])
+  @@unique([paymentAccountId, receiptTxCode])
+  @@map("withdrawal_payout_preparations")
 }
 
 /// Every bank notification a phone-monitor captured, stored BEFORE any
@@ -1866,6 +1886,7 @@ model PaymentAccount {
   depositsReceived Deposit[]                   @relation("DepositReceivingAccount")
   withdrawalsSent  Withdrawal[]                @relation("WithdrawalTransferAccount")
   bankTransactions BankTransaction[]           @relation("BankTransactionAccount")
+  payoutPreparations WithdrawalPayoutPreparation[]
 
   @@index([isActive])
   @@index([type])

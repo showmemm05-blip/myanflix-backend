@@ -149,6 +149,8 @@ services:
       # upload or CORS address, IS_PUBLIC=true, TRUSTED_PROXIES set). See
       # .env.example and DOCKER.md, "Fixed dev OTP code".
       OTP_DEV_CODE: ${OTP_DEV_CODE:-}
+      # Local payout testing can re-prepare immediately after confirming the old attempt was canceled.
+      PAYOUT_PREPARATION_IMMEDIATE_RETRY: ${PAYOUT_PREPARATION_IMMEDIATE_RETRY:-false}
       # How OTP codes are sent: "log" (default — nothing is sent, dev only)
       # or "phone-gateway" (the company Android phone sends them from its
       # own SIM). See .env.example for all five SMS_* settings.

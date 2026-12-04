@@ -8,6 +8,11 @@ import { BankEventsBindingModule } from './bank-events-binding.module';
 import { BankEventsController } from './bank-events.controller';
 import { BankEventsService } from './bank-events.service';
 import { MachineTokenGuard } from './machine-token.guard';
+import {
+  AdminPayoutPreparationController,
+  MonitorPayoutPreparationController,
+} from './payout-preparation.controller';
+import { PayoutPreparationService } from './payout-preparation.service';
 
 /**
  * Bank transfer verification — the phone-monitor's ingestion side. Reads
@@ -25,10 +30,16 @@ import { MachineTokenGuard } from './machine-token.guard';
   // PaymentAccountsModule only for PaymentAccountEvents (bam-16): its
   // imports (roles, realtime) never lead back here, so no cycle.
   imports: [RealtimeModule, PaymentAccountsModule, BankEventsBindingModule],
-  controllers: [BankEventsController, BankEventsBindingController],
+  controllers: [
+    BankEventsController,
+    BankEventsBindingController,
+    AdminPayoutPreparationController,
+    MonitorPayoutPreparationController,
+  ],
   providers: [
     BankEventsService,
     MachineTokenGuard,
+    PayoutPreparationService,
     MinioService,
     StorageService,
   ],
