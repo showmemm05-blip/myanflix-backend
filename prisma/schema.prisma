@@ -1704,15 +1704,16 @@ model Withdrawal {
 }
 
 model WithdrawalPayoutPreparation {
-  withdrawalId     String @id
-  paymentAccountId String
-  notes            String
-  state            String
-  reason           String?
-  attemptId        String @unique
-  receiptTxCode    String?
-  receiptKey       String?
-  updatedAt        DateTime @updatedAt
+  withdrawalId      String @id
+  paymentAccountId  String
+  notes             String
+  state             String
+  reason            String?
+  attemptId         String @unique
+  receiptTxCode     String?
+  receiptKey        String?
+  receiptOccurredAt DateTime?
+  updatedAt         DateTime @updatedAt
 
   withdrawal     Withdrawal @relation(fields: [withdrawalId], references: [id], onDelete: Cascade)
   paymentAccount PaymentAccount @relation(fields: [paymentAccountId], references: [id], onDelete: Cascade)

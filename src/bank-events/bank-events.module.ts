@@ -3,6 +3,7 @@ import { MinioService } from '../common/storage/minio.service';
 import { StorageService } from '../common/storage/storage.service';
 import { RealtimeModule } from '../realtime/realtime.module';
 import { PaymentAccountsModule } from '../payment-accounts/payment-accounts.module';
+import { WithdrawalsModule } from '../withdrawals/withdrawals.module';
 import { BankEventsBindingController } from './bank-events-binding.controller';
 import { BankEventsBindingModule } from './bank-events-binding.module';
 import { BankEventsController } from './bank-events.controller';
@@ -15,11 +16,8 @@ import {
 import { PayoutPreparationService } from './payout-preparation.service';
 
 /**
- * Bank transfer verification — the phone-monitor's ingestion side. Reads
- * and writes deposits/withdrawals directly through Prisma (the matcher
- * functions in deposit-matcher.ts / withdrawal-matcher.ts) rather than
- * through DepositsService, so this module never forms a cycle with the
- * deposits/withdrawals modules that import the same risk helpers.
+ * Bank transfer verification for the phone monitor. Payout receipts reuse
+ * WithdrawalsService to save the sending account and its ledger entry.
  * AuditService is global; MinioService/StorageService are provided
  * per-module like everywhere else. The device pin (SEC-004) comes from
  * BankEventsBindingModule, shared with the realtime handshake;
@@ -27,9 +25,7 @@ import { PayoutPreparationService } from './payout-preparation.service';
  * RolesModule.
  */
 @Module({
-  // PaymentAccountsModule only for PaymentAccountEvents (bam-16): its
-  // imports (roles, realtime) never lead back here, so no cycle.
-  imports: [RealtimeModule, PaymentAccountsModule, BankEventsBindingModule],
+  imports: [RealtimeModule, PaymentAccountsModule, BankEventsBindingModule, WithdrawalsModule],
   controllers: [
     BankEventsController,
     BankEventsBindingController,

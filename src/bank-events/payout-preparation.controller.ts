@@ -13,6 +13,7 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   IsBoolean,
+  IsISO8601,
   IsOptional,
   IsString,
   IsUUID,
@@ -55,6 +56,11 @@ class PayoutReceiptDto {
   @IsString()
   @Matches(/^(?=.*\d)[a-z0-9]{6,64}$/i)
   txCode!: string;
+
+  @IsOptional()
+  @IsISO8601({ strict: true, strictSeparator: true })
+  @Matches(/T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/)
+  occurredAt?: string;
 }
 
 @UseGuards(PermissionsGuard)
@@ -117,6 +123,11 @@ export class MonitorPayoutPreparationController {
     return this.preparations.report(attemptId, request.reason);
   }
 
+  @Post(':attemptId/receipt-review')
+  flagReceiptForReview(@Param('attemptId', ParseUUIDPipe) attemptId: string) {
+    return this.preparations.flagReceiptForReview(attemptId);
+  }
+
   @Post(':attemptId/receipt')
   @UseInterceptors(
     FileInterceptor('file', { limits: { fileSize: 5 * 1024 * 1024 } }),
@@ -130,6 +141,7 @@ export class MonitorPayoutPreparationController {
       attemptId,
       request.txCode,
       file?.buffer,
+      request.occurredAt,
     );
   }
 }

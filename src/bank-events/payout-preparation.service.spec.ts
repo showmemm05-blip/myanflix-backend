@@ -1,5 +1,6 @@
 import type { MinioService } from '../common/storage/minio.service';
 import type { PrismaService } from '../prisma/prisma.service';
+import type { WithdrawalsService } from '../withdrawals/withdrawals.service';
 import { PayoutPreparationService } from './payout-preparation.service';
 
 describe('PayoutPreparationService', () => {
@@ -16,9 +17,11 @@ describe('PayoutPreparationService', () => {
     paymentAccount: { findUnique: jest.fn() },
   };
   const storage = { uploadBuffer: jest.fn(), deleteObject: jest.fn() };
+  const withdrawals = { saveVerifiedTransferAccount: jest.fn() };
   const service = new PayoutPreparationService(
     prisma as unknown as PrismaService,
     storage as unknown as MinioService,
+    withdrawals as unknown as WithdrawalsService,
   );
 
   beforeEach(() => jest.resetAllMocks());
@@ -117,6 +120,7 @@ describe('PayoutPreparationService', () => {
       .mockResolvedValueOnce({ state: 'CHECKING' })
       .mockResolvedValueOnce({
         state: 'RECEIPT_SAVED',
+        withdrawalId: 'w',
         receiptTxCode: 'KBZ123456',
       });
     await expect(
@@ -126,6 +130,34 @@ describe('PayoutPreparationService', () => {
       service.saveReceipt('attempt', 'kbz123456', png),
     ).resolves.toEqual({ recorded: true });
     expect(storage.uploadBuffer).not.toHaveBeenCalled();
+    expect(withdrawals.saveVerifiedTransferAccount).toHaveBeenCalledWith('w');
+  });
+
+  it('shows an unverified result as needing review without changing its preparation time', async () => {
+    const updatedAt = new Date();
+    const attempt = { state: 'READY', updatedAt, reason: null, withdrawalId: 'w' };
+    preparation.findUnique.mockResolvedValueOnce(attempt);
+    await service.flagReceiptForReview('attempt');
+    expect(preparation.updateMany).toHaveBeenCalledWith({
+      where: { attemptId: 'attempt', state: 'READY', reason: null },
+      data: { reason: expect.any(String), updatedAt },
+    });
+    preparation.findUnique.mockResolvedValue({ ...attempt, reason: 'Unverified result' });
+    await expect(service.status('withdrawal')).resolves.toMatchObject({
+      preparation: { state: 'NEEDS_REVIEW', updatedAt },
+    });
+    const png = Buffer.from('89504e470d0a1a0a', 'hex');
+    preparation.updateMany.mockResolvedValue({ count: 1 });
+    const occurredAt = '2026-12-07T08:59:31.000Z';
+    await service.saveReceipt('attempt', 'KBZ123456', png, occurredAt);
+    expect(preparation.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        state: 'RECEIPT_SAVED',
+        reason: null,
+        receiptOccurredAt: new Date(occurredAt),
+      }),
+    }));
+    expect(withdrawals.saveVerifiedTransferAccount).toHaveBeenCalledWith('w');
   });
 
   it('recovers a unique ready payout without claiming or updating it', async () => {

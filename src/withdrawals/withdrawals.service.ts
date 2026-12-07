@@ -34,6 +34,7 @@ import {
 } from './withdrawal-admin-query';
 import type { VerificationReviewDto } from '../deposits/dto/verification-review.dto';
 import { BANK_TRANSACTION_LINK_INCLUDE } from '../bank-events/deposit-risk';
+import { payoutPreparationState } from '../bank-events/payout-preparation-state';
 import {
   findWithdrawalCodeTwins,
   flagWithdrawalCodeTwins,
@@ -61,6 +62,7 @@ import {
   replaceReasonClass,
   scoreVerification,
   withdrawalVerificationView,
+  yangonTimeOfDay,
 } from '../bank-events/risk-rules';
 import {
   BankMatchStatus,
@@ -111,6 +113,19 @@ const ADMIN_USER_SELECT = {
   phone: true,
   email: true,
 } satisfies Prisma.UserSelect;
+
+const PAYOUT_PREPARATION_SUMMARY = {
+  payoutPreparation: {
+    select: {
+      state: true,
+      reason: true,
+      updatedAt: true,
+      paymentAccountId: true,
+      receiptTxCode: true,
+      receiptOccurredAt: true,
+    },
+  },
+} satisfies Prisma.WithdrawalInclude;
 
 /**
  * The columns a user must never see about their own payout — see
@@ -304,7 +319,7 @@ export class WithdrawalsService {
    */
   private async recheckTypedCode(
     withdrawalId: string,
-    admin: AuthenticatedUser,
+    admin: AuthenticatedUser | null,
   ): Promise<TypedCodeCheckOutcome | null> {
     try {
       const outcome = await this.prisma.$transaction((tx) =>
@@ -503,6 +518,7 @@ export class WithdrawalsService {
         include: {
           user: { select: ADMIN_USER_SELECT },
           ...BANK_TRANSACTION_LINK_INCLUDE,
+          ...PAYOUT_PREPARATION_SUMMARY,
         },
       }),
       this.prisma.withdrawal.count({ where }),
@@ -629,6 +645,7 @@ export class WithdrawalsService {
       include: {
         user: { select: ADMIN_USER_SELECT },
         ...BANK_TRANSACTION_LINK_INCLUDE,
+        ...PAYOUT_PREPARATION_SUMMARY,
       },
     });
     const byId = new Map(rows.map((row) => [row.id, row]));
@@ -800,6 +817,16 @@ export class WithdrawalsService {
       decimalToNumber(result.balance),
     );
 
+    const savedTransfer = await this.saveVerifiedTransferAccount(withdrawalId).catch(
+      (error: unknown) => {
+        this.logger.error(
+          `Could not save the verified transfer account for ${withdrawalId}`,
+          error,
+        );
+        return null;
+      },
+    );
+
     // The match must not depend on the ORDER of events. Staff sometimes pay
     // first and press approve a minute later (27 Sep: sent 01:37:01 by the
     // bank's clock, posted 01:37:27, approved 01:38:13), so the phone's
@@ -818,13 +845,13 @@ export class WithdrawalsService {
       result.withdrawal,
       admin,
     );
-    const final =
-      (rematched && (await this.rereadAdminRow(withdrawalId))) ||
-      result.withdrawal;
+    const final = rematched && (await this.rereadAdminRow(withdrawalId));
+    if (!final && savedTransfer) return savedTransfer;
+    const withdrawal = final || result.withdrawal;
 
     return {
-      ...this.toAdminResponse(final),
-      user: final.user,
+      ...this.toAdminResponse(withdrawal),
+      user: withdrawal.user,
     };
   }
 
@@ -985,17 +1012,81 @@ export class WithdrawalsService {
     dto: UpdateTransferAccountDto,
     admin: AuthenticatedUser,
   ) {
+    const saved = await this.saveTransferAccount(withdrawalId, { dto, admin });
+    if (!saved) throw new ConflictException('The transfer account could not be saved.');
+    return saved;
+  }
+
+  async saveVerifiedTransferAccount(withdrawalId: string) {
+    return this.saveTransferAccount(withdrawalId);
+  }
+
+  private async claimReceiptTransferAccount(
+    tx: Prisma.TransactionClient,
+    withdrawal: Withdrawal,
+  ): Promise<UpdateTransferAccountDto | null> {
+    if (withdrawal.transferAccountType || withdrawal.transferPaymentAccountId) return null;
+    const receipt = await tx.withdrawalPayoutPreparation.findUnique({
+      where: { withdrawalId: withdrawal.id },
+      include: { paymentAccount: true },
+    });
+    if (receipt?.state !== 'RECEIPT_SAVED' || !receipt.receiptKey || !receipt.receiptTxCode) {
+      return null;
+    }
+
+    const code = receipt.receiptTxCode.slice(-6);
+    const matchedAt =
+      withdrawal.matchStatus === BankMatchStatus.MATCHED &&
+      withdrawal.transferTransactionCode &&
+      codesEqual(withdrawal.transferTransactionCode, code)
+        ? withdrawal.transferTransactionAt
+        : null;
+    const occurredAt = receipt.receiptOccurredAt ?? matchedAt;
+    if (!occurredAt) return null;
+
+    const account = receipt.paymentAccount;
+    // Reserve the empty form in this transaction so a parallel receipt retry
+    // or a prior staff edit cannot create a second account movement.
+    const claim = await tx.withdrawal.updateMany({
+      where: {
+        id: withdrawal.id,
+        status: WithdrawalStatus.APPROVED,
+        transferAccountType: null,
+        transferPaymentAccountId: null,
+      },
+      data: { transferAccountType: account.type },
+    });
+    if (!claim.count) return null;
+    return {
+      paymentAccountId: account.id,
+      transferAccountType: account.type,
+      transferAccountSubname: account.subname ?? undefined,
+      transferAccountName: account.accountName,
+      transferAccountNumber: account.accountNumber,
+      transferTransactionCode: code,
+      transferTransactionTime: yangonTimeOfDay(occurredAt),
+    };
+  }
+
+  private async saveTransferAccount(
+    withdrawalId: string,
+    manual?: { dto: UpdateTransferAccountDto; admin: AuthenticatedUser },
+  ) {
+    const admin = manual?.admin ?? null;
     const result = await this.prisma.$transaction(async (tx) => {
       const withdrawal = await tx.withdrawal.findUnique({
         where: { id: withdrawalId },
       });
       if (!withdrawal) throw new NotFoundException('Withdrawal not found');
       if (withdrawal.status !== WithdrawalStatus.APPROVED) {
+        if (!manual) return null;
         throw new BadRequestException(
           'The transfer account can only be edited for an approved withdrawal',
         );
       }
 
+      const dto = manual?.dto ?? (await this.claimReceiptTransferAccount(tx, withdrawal));
+      if (!dto) return null;
       const oldPaymentAccountId = withdrawal.transferPaymentAccountId;
       const newPaymentAccountId = dto.paymentAccountId ?? null;
 
@@ -1004,7 +1095,7 @@ export class WithdrawalsService {
         withdrawal,
         newPaymentAccountId,
         dto.transferTransactionCode,
-        admin.id,
+        admin?.id ?? null,
       );
 
       const updatedWithdrawal = await tx.withdrawal.update({
@@ -1023,6 +1114,7 @@ export class WithdrawalsService {
         include: {
           user: { select: ADMIN_USER_SELECT },
           ...BANK_TRANSACTION_LINK_INCLUDE,
+          ...(!manual && PAYOUT_PREPARATION_SUMMARY),
         },
       });
 
@@ -1038,7 +1130,11 @@ export class WithdrawalsService {
         },
         before: transferAccountSnapshot(withdrawal),
         after: transferAccountSnapshot(updatedWithdrawal),
-        metadata: { oldPaymentAccountId, newPaymentAccountId },
+        metadata: {
+          oldPaymentAccountId,
+          newPaymentAccountId,
+          ...(!manual && { source: 'verified_payout_receipt' }),
+        },
         tx,
       });
 
@@ -1115,6 +1211,7 @@ export class WithdrawalsService {
         changedIds,
       };
     });
+    if (!result) return null;
 
     // W1 — only now that the save committed: the typed code looks back at
     // the parked "sent" records (see matchTypedCode). Its own transaction;
@@ -1325,6 +1422,7 @@ export class WithdrawalsService {
       include: {
         user: { select: ADMIN_USER_SELECT },
         ...BANK_TRANSACTION_LINK_INCLUDE,
+        ...PAYOUT_PREPARATION_SUMMARY,
       },
     });
     if (!withdrawal) throw new NotFoundException('Withdrawal not found');
@@ -1398,6 +1496,9 @@ export class WithdrawalsService {
       riskLevel?: BankRiskLevel | null;
       riskReasons?: string[];
       bankTransaction?: { id: string } | null;
+      payoutPreparation?: Prisma.WithdrawalPayoutPreparationGetPayload<
+        (typeof PAYOUT_PREPARATION_SUMMARY)['payoutPreparation']
+      > | null;
     },
     now: Date = new Date(),
   ) {
@@ -1413,6 +1514,7 @@ export class WithdrawalsService {
       },
       now,
     );
+    const preparation = withdrawal.payoutPreparation;
     return {
       ...this.toResponse(withdrawal),
       transferAmount:
@@ -1426,6 +1528,19 @@ export class WithdrawalsService {
       riskReasons: view.riskReasons,
       hasBankScreenshot: Boolean(withdrawal.transferScreenshotKey),
       bankTransactionId: withdrawal.bankTransaction?.id ?? null,
+      ...(preparation !== undefined && {
+        payoutState: preparation
+          ? payoutPreparationState(preparation, now.getTime())
+          : null,
+        payoutReceipt:
+          preparation?.state === 'RECEIPT_SAVED' && preparation.receiptTxCode
+            ? {
+                paymentAccountId: preparation.paymentAccountId,
+                transactionCode: preparation.receiptTxCode.slice(-6),
+                occurredAt: preparation.receiptOccurredAt,
+              }
+            : null,
+      }),
     };
   }
 }

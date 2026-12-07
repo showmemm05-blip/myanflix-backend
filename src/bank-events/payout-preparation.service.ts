@@ -9,10 +9,11 @@ import {
 } from '@nestjs/common';
 import { MinioService } from '../common/storage/minio.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { WithdrawalsService } from '../withdrawals/withdrawals.service';
+import { payoutPreparationState, RECEIPT_WINDOW } from './payout-preparation-state';
 
 const KBZPAY = /^(?:kbz\s*pay|k\s*pay)$/iu;
 const CHECK_LEASE = 3 * 60_000;
-const RECEIPT_WINDOW = 30 * 60_000;
 
 function myanmarPhone(value: string) {
   const stripped = value
@@ -28,6 +29,7 @@ export class PayoutPreparationService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: MinioService,
+    private readonly withdrawals: WithdrawalsService,
   ) {}
 
   private get immediateRetryEnabled() {
@@ -50,6 +52,7 @@ export class PayoutPreparationService {
     return {
       preparation: preparation && {
         ...preparation,
+        state: payoutPreparationState(preparation),
         canPrepareAgain:
           preparation.state === 'READY' &&
           !preparation.receiptTxCode &&
@@ -249,7 +252,30 @@ export class PayoutPreparationService {
     };
   }
 
-  async saveReceipt(attemptId: string, txCode: string, image?: Buffer) {
+  async flagReceiptForReview(attemptId: string) {
+    const preparation = await this.prisma.withdrawalPayoutPreparation.findUnique({
+      where: { attemptId },
+      select: { state: true, updatedAt: true, reason: true },
+    });
+    if (!preparation) throw new NotFoundException('Payout preparation not found.');
+    if (preparation.state === 'READY' && !preparation.reason) {
+      await this.prisma.withdrawalPayoutPreparation.updateMany({
+        where: { attemptId, state: 'READY', reason: null },
+        data: {
+          reason: 'Bank Monitor could not verify the KBZPay transfer result.',
+          updatedAt: preparation.updatedAt,
+        },
+      });
+    }
+    return { recorded: true };
+  }
+
+  async saveReceipt(
+    attemptId: string,
+    txCode: string,
+    image?: Buffer,
+    occurredAt?: string,
+  ) {
     if (
       !image ||
       !image.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
@@ -266,8 +292,10 @@ export class PayoutPreparationService {
     if (
       preparation.state === 'RECEIPT_SAVED' &&
       preparation.receiptTxCode === txCode
-    )
+    ) {
+      await this.withdrawals.saveVerifiedTransferAccount(preparation.withdrawalId);
       return { recorded: true };
+    }
     if (preparation.state !== 'READY')
       throw new ConflictException('This payout is not awaiting a receipt.');
     const key = `documents/bank-screenshots/withdrawal-preparations/${attemptId}/${randomUUID()}.png`;
@@ -279,6 +307,8 @@ export class PayoutPreparationService {
           state: 'RECEIPT_SAVED',
           receiptTxCode: txCode,
           receiptKey: key,
+          receiptOccurredAt: occurredAt ? new Date(occurredAt) : null,
+          reason: null,
         },
       });
       if (!result.count)
@@ -287,6 +317,7 @@ export class PayoutPreparationService {
       await this.storage.deleteObject(key).catch(() => undefined);
       throw error;
     }
+    await this.withdrawals.saveVerifiedTransferAccount(preparation.withdrawalId);
     return { recorded: true };
   }
 

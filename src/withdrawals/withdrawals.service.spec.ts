@@ -98,6 +98,7 @@ describe('WithdrawalsService', () => {
     transaction: { create: jest.Mock; update: jest.Mock };
     notification: { create: jest.Mock };
     user: { findUniqueOrThrow: jest.Mock };
+    withdrawalPayoutPreparation: { findUnique: jest.Mock };
     bankTransaction: Record<string, jest.Mock>;
     $transaction: jest.Mock;
     $queryRaw: jest.Mock;
@@ -143,6 +144,7 @@ describe('WithdrawalsService', () => {
       },
       notification: { create: jest.fn() },
       user: { findUniqueOrThrow: jest.fn() },
+      withdrawalPayoutPreparation: { findUnique: jest.fn().mockResolvedValue(null) },
       // The stored phone notifications (bank_transactions): unlink, and the
       // parked-record look-backs of approve / the typed code (none parked
       // unless a test says so).
@@ -685,6 +687,14 @@ describe('WithdrawalsService', () => {
             displayName: 'Blake',
             phone: '+959123456',
           },
+          payoutPreparation: {
+            state: 'RECEIPT_SAVED',
+            reason: null,
+            updatedAt: new Date(),
+            paymentAccountId: 'kpay-company',
+            receiptTxCode: 'KBZ123456',
+            receiptOccurredAt: new Date('2026-12-07T08:59:31.000Z'),
+          },
         }),
       ]);
       prisma.withdrawal.count.mockResolvedValue(1);
@@ -706,6 +716,16 @@ describe('WithdrawalsService', () => {
             bankTransaction: {
               select: { id: true, counterparty: true, deviceSerial: true },
             },
+            payoutPreparation: {
+              select: {
+                state: true,
+                reason: true,
+                updatedAt: true,
+                paymentAccountId: true,
+                receiptTxCode: true,
+                receiptOccurredAt: true,
+              },
+            },
           },
         }),
       );
@@ -714,6 +734,12 @@ describe('WithdrawalsService', () => {
         username: 'user_95950495369',
         displayName: 'Blake',
         phone: '+959123456',
+      });
+      expect(result.items[0].payoutState).toBe('RECEIPT_SAVED');
+      expect(result.items[0].payoutReceipt).toEqual({
+        paymentAccountId: 'kpay-company',
+        transactionCode: '123456',
+        occurredAt: new Date('2026-12-07T08:59:31.000Z'),
       });
     });
 
@@ -1121,6 +1147,42 @@ describe('WithdrawalsService', () => {
   });
 
   describe('updateTransferAccount', () => {
+    it('saves the approved payout from its verified receipt once and leaves staff edits intact', async () => {
+      const withdrawal = makeWithdrawal({ status: 'APPROVED', transferPaymentAccountId: null });
+      const fields = {
+        transferAccountType: 'KBZPay',
+        transferAccountSubname: 'K1',
+        transferAccountName: 'Company',
+        transferAccountNumber: '09999999999',
+        transferTransactionCode: '123456',
+        transferTransactionTime: '00:30:42',
+      };
+      prisma.withdrawal.findUnique.mockResolvedValue(withdrawal);
+      prisma.withdrawalPayoutPreparation.findUnique.mockResolvedValue({
+        state: 'RECEIPT_SAVED', receiptKey: 'receipt.png', receiptTxCode: 'KBZ123456',
+        receiptOccurredAt: new Date('2026-12-07T18:00:42.000Z'),
+        paymentAccount: {
+          id: 'company-kpay', type: 'KBZPay', subname: 'K1',
+          accountName: 'Company', accountNumber: '09999999999',
+        },
+      });
+      prisma.withdrawal.updateMany.mockResolvedValueOnce({ count: 1 }).mockResolvedValue({ count: 0 });
+      prisma.withdrawal.update.mockResolvedValue({ ...withdrawal, ...fields, transferPaymentAccountId: 'company-kpay' });
+
+      await expect(service.saveVerifiedTransferAccount('withdrawal-1')).resolves.toMatchObject(fields);
+      await expect(service.saveVerifiedTransferAccount('withdrawal-1')).resolves.toBeNull();
+      prisma.withdrawal.findUnique.mockResolvedValue({ ...withdrawal, transferAccountType: 'KBZPay', transferAccountName: 'Staff edit' });
+      await expect(service.saveVerifiedTransferAccount('withdrawal-1')).resolves.toBeNull();
+
+      expect(prisma.withdrawal.update).toHaveBeenCalledTimes(1);
+      expect(paymentAccountLedgerService.syncWithdrawalLink).toHaveBeenCalledTimes(1);
+      expect(paymentAccountLedgerService.syncWithdrawalLink).toHaveBeenCalledWith(prisma, withdrawal, 'company-kpay', '123456', null);
+      expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({
+        actor: null,
+        metadata: expect.objectContaining({ source: 'verified_payout_receipt' }),
+      }));
+    });
+
     const admin = { id: 'admin-1', username: 'admin', role: 'ADMIN' } as never;
 
     it('throws NotFoundException for an unknown withdrawal, without writing anything', async () => {
@@ -2029,6 +2091,7 @@ describe('WithdrawalsService — order-independent bank matching', () => {
       },
       // Present only so a test can prove nothing here ever writes the
       // payment-account ledger directly.
+      withdrawalPayoutPreparation: { findUnique: jest.fn().mockResolvedValue(null) },
       paymentAccount: { update: jest.fn() },
       paymentAccountTransaction: { create: jest.fn() },
       $transaction: jest.fn((arg: unknown): Promise<unknown> =>

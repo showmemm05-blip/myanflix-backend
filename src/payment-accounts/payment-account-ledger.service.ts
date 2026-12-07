@@ -174,7 +174,7 @@ export class PaymentAccountLedgerService {
     withdrawal: LinkableWithdrawal,
     newPaymentAccountId: string | null,
     referenceCode: string | null,
-    actorUserId: string,
+    actorUserId: string | null,
   ): Promise<void> {
     if (newPaymentAccountId === withdrawal.transferPaymentAccountId) return;
 
