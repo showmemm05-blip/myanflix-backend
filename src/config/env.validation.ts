@@ -68,6 +68,11 @@ export enum Environment {
 }
 
 class EnvironmentVariables {
+  @Type(() => Number)
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  OFFLINE_DOWNLOAD_LIMIT?: number;
   @IsOptional()
   @IsIn([Environment.Development, Environment.Production, Environment.Test])
   NODE_ENV: Environment = Environment.Development;

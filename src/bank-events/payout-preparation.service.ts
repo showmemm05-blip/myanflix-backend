@@ -293,6 +293,14 @@ export class PayoutPreparationService {
       preparation.state === 'RECEIPT_SAVED' &&
       preparation.receiptTxCode === txCode
     ) {
+      const notifyApproval = await this.prisma.$transaction((tx) =>
+        this.withdrawals.approveVerifiedPayoutWithin(
+          tx,
+          preparation.withdrawalId,
+          attemptId,
+        ),
+      );
+      notifyApproval?.();
       await this.withdrawals.saveVerifiedTransferAccount(preparation.withdrawalId);
       return { recorded: true };
     }
@@ -300,23 +308,33 @@ export class PayoutPreparationService {
       throw new ConflictException('This payout is not awaiting a receipt.');
     const key = `documents/bank-screenshots/withdrawal-preparations/${attemptId}/${randomUUID()}.png`;
     await this.storage.uploadBuffer(key, image);
+    let notifyApproval: (() => void) | null;
     try {
-      const result = await this.prisma.withdrawalPayoutPreparation.updateMany({
-        where: { attemptId, state: 'READY' },
-        data: {
-          state: 'RECEIPT_SAVED',
-          receiptTxCode: txCode,
-          receiptKey: key,
-          receiptOccurredAt: occurredAt ? new Date(occurredAt) : null,
-          reason: null,
-        },
+      notifyApproval = await this.prisma.$transaction(async (tx) => {
+        const result = await tx.withdrawalPayoutPreparation.updateMany({
+          where: { attemptId, state: 'READY' },
+          data: {
+            state: 'RECEIPT_SAVED',
+            receiptTxCode: txCode,
+            receiptKey: key,
+            receiptOccurredAt: occurredAt ? new Date(occurredAt) : null,
+            reason: null,
+          },
+        });
+        if (!result.count) {
+          throw new ConflictException('A payout receipt was already recorded.');
+        }
+        return this.withdrawals.approveVerifiedPayoutWithin(
+          tx,
+          preparation.withdrawalId,
+          attemptId,
+        );
       });
-      if (!result.count)
-        throw new ConflictException('A payout receipt was already recorded.');
     } catch (error) {
       await this.storage.deleteObject(key).catch(() => undefined);
       throw error;
     }
+    notifyApproval?.();
     await this.withdrawals.saveVerifiedTransferAccount(preparation.withdrawalId);
     return { recorded: true };
   }

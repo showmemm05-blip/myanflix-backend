@@ -262,6 +262,12 @@ export class MinioService {
    * StreamKeyNotSignable for a key outside every scope — images stay on
    * playbackUrl()/imageUrl(), originals and PDFs are never handed out.
    */
+  offlineUrl(key: string, premiumExpires: Date): string {
+    const expires = Math.min(Math.floor(premiumExpires.getTime() / 1000),
+      Math.floor(Date.now() / 1000) + this.streamUrlTtlSeconds);
+    return `${this.playbackBase()}/offline/${expires}/${signScope(key, expires, this.streamSigningSecret)}/${key}`;
+  }
+
   signedPlaybackUrl(
     objectKey: string,
     movie?: { tier: MoviePlaybackTier; expiresAt?: Date },

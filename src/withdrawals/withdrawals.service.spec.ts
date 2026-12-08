@@ -812,6 +812,72 @@ describe('WithdrawalsService', () => {
     });
   });
 
+  describe('verified payout approval', () => {
+    const id = 'withdrawal-1';
+    const attemptId = 'verified-attempt';
+    const proof = {
+      withdrawalId: id,
+      state: 'RECEIPT_SAVED',
+      receiptKey: 'receipt.png',
+      receiptTxCode: 'KBZ123456',
+      receiptOccurredAt: new Date(),
+    };
+
+    it('finalises the existing hold and notifies once after the receipt commits', async () => {
+      prisma.withdrawal.findUnique
+        .mockResolvedValueOnce(makeWithdrawal({ holdTransactionId: 'hold' }))
+        .mockResolvedValueOnce(makeWithdrawal({ status: 'APPROVED', holdTransactionId: 'hold' }));
+      prisma.withdrawalPayoutPreparation.findUnique.mockResolvedValue(proof);
+      prisma.withdrawal.updateMany.mockResolvedValue({ count: 1 });
+      prisma.notification.create.mockResolvedValue({
+        id: 'approved-notification', type: 'WITHDRAWAL_APPROVED',
+        createdAt: new Date(),
+      });
+      prisma.withdrawal.findUniqueOrThrow.mockResolvedValue(
+        makeWithdrawal({ status: 'APPROVED', holdTransactionId: 'hold' }),
+      );
+      prisma.wallet.findUniqueOrThrow.mockResolvedValue({ balance: new Prisma.Decimal(1000) });
+      const tx = prisma as unknown as Prisma.TransactionClient;
+
+      const afterCommit = await service.approveVerifiedPayoutWithin(tx, id, attemptId);
+      expect(afterCommit).toBeInstanceOf(Function);
+      expect(prisma.withdrawal.updateMany).toHaveBeenCalledWith({
+        where: { id, status: 'PENDING' },
+        data: { status: 'APPROVED', approvedByUserId: null, approvedAt: expect.any(Date) },
+      });
+      expect(prisma.transaction.update).toHaveBeenCalledWith({
+        where: { id: 'hold' },
+        data: { status: 'COMPLETED' },
+      });
+      expect(walletService.debitWithinTransaction).not.toHaveBeenCalled();
+      expect(audit.record).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'withdrawal.approve',
+        actor: null,
+        metadata: { source: 'verified_payout_receipt', payoutAttemptId: attemptId },
+        tx,
+      }));
+      expect(gateway.notifyUserNotificationCreated).not.toHaveBeenCalled();
+      afterCommit?.();
+      await expect(service.approveVerifiedPayoutWithin(tx, id, attemptId)).resolves.toBeNull();
+      expect(prisma.notification.create).toHaveBeenCalledTimes(1);
+      expect(gateway.notifyUserNotificationCreated).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['unverified receipt', { state: 'READY' }],
+      ['missing timestamp', { receiptOccurredAt: null }],
+      ['different withdrawal', { withdrawalId: 'other' }],
+    ])('leaves the hold alone for %s', async (_label, change) => {
+      prisma.withdrawal.findUnique.mockResolvedValue(makeWithdrawal({ holdTransactionId: 'hold' }));
+      prisma.withdrawalPayoutPreparation.findUnique.mockResolvedValue({ ...proof, ...change });
+      await expect(service.approveVerifiedPayoutWithin(
+        prisma as unknown as Prisma.TransactionClient, id, attemptId,
+      )).resolves.toBeNull();
+      expect(prisma.withdrawal.updateMany).not.toHaveBeenCalled();
+      expect(prisma.transaction.update).not.toHaveBeenCalled();
+    });
+  });
+
   describe('approve', () => {
     it('throws NotFoundException for an unknown withdrawal, without writing anything', async () => {
       prisma.withdrawal.findUnique.mockResolvedValue(null);

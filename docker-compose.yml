@@ -47,6 +47,7 @@ services:
       # must be listed in this block or a value in .env never reaches the
       # container — src/config/docker-compose-env.spec.ts fails when one is
       # missing (OPS-001: eight keys were, until 2026-10-09).
+      OFFLINE_DOWNLOAD_LIMIT: ${OFFLINE_DOWNLOAD_LIMIT:-10}
       DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-}
       NODE_ENV: production
       PORT: 3001

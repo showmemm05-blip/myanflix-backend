@@ -699,97 +699,136 @@ export class WithdrawalsService {
    * (or an approve racing a reject) can only ever settle the money once,
    * for the same reason deposits' approve() can only ever credit once.
    */
-  async approve(withdrawalId: string, admin: AuthenticatedUser) {
-    const result = await this.prisma.$transaction(async (tx) => {
-      const withdrawal = await tx.withdrawal.findUnique({
-        where: { id: withdrawalId },
+  private async approveWithin(
+    tx: Prisma.TransactionClient,
+    withdrawal: Withdrawal,
+    admin: AuthenticatedUser | null,
+    payoutAttemptId?: string,
+  ) {
+    const withdrawalId = withdrawal.id;
+
+    const claim = await tx.withdrawal.updateMany({
+      where: { id: withdrawalId, status: WithdrawalStatus.PENDING },
+      data: {
+        status: WithdrawalStatus.APPROVED,
+        approvedByUserId: admin?.id ?? null,
+        approvedAt: new Date(),
+      },
+    });
+    if (claim.count !== 1) return null;
+
+    if (withdrawal.holdTransactionId) {
+      await tx.transaction.update({
+        where: { id: withdrawal.holdTransactionId },
+        data: { status: TransactionStatus.COMPLETED },
       });
-      if (!withdrawal) throw new NotFoundException('Withdrawal not found');
-      // M-11/M-14: the approver is never the payee.
-      if (withdrawal.userId === admin.id) {
-        throw new ForbiddenException(SELF_APPROVE_WITHDRAWAL_MESSAGE);
-      }
+    } else {
+      await this.walletService.debitWithinTransaction(
+        tx,
+        withdrawal.userId,
+        withdrawal.amount.toNumber(),
+      );
 
-      const claim = await tx.withdrawal.updateMany({
-        where: { id: withdrawalId, status: WithdrawalStatus.PENDING },
-        data: {
-          status: WithdrawalStatus.APPROVED,
-          approvedByUserId: admin.id,
-          approvedAt: new Date(),
-        },
-      });
-      if (claim.count !== 1) {
-        throw new ConflictException(
-          'This withdrawal has already been approved or rejected',
-        );
-      }
-
-      if (withdrawal.holdTransactionId) {
-        await tx.transaction.update({
-          where: { id: withdrawal.holdTransactionId },
-          data: { status: TransactionStatus.COMPLETED },
-        });
-      } else {
-        await this.walletService.debitWithinTransaction(
-          tx,
-          withdrawal.userId,
-          withdrawal.amount.toNumber(),
-        );
-
-        await tx.transaction.create({
-          data: {
-            userId: withdrawal.userId,
-            type: TransactionType.WITHDRAWAL,
-            amount: withdrawal.amount,
-            status: 'COMPLETED',
-          },
-        });
-      }
-
-      const notification = await tx.notification.create({
+      await tx.transaction.create({
         data: {
           userId: withdrawal.userId,
-          type: NotificationType.WITHDRAWAL_APPROVED,
-          title: 'Withdrawal approved',
-          message: withdrawal.holdTransactionId
-            ? `Your withdrawal of ${withdrawal.amount.toString()} Ks has been approved.`
-            : `Your withdrawal of ${withdrawal.amount.toString()} Ks has been approved and deducted from your balance.`,
-          payload: {
-            withdrawalId: withdrawal.id,
-            amount: withdrawal.amount.toNumber(),
-          },
+          type: TransactionType.WITHDRAWAL,
+          amount: withdrawal.amount,
+          status: 'COMPLETED',
         },
       });
+    }
 
-      const updated = await tx.withdrawal.findUniqueOrThrow({
-        where: { id: withdrawalId },
-        include: {
-          user: { select: ADMIN_USER_SELECT },
-          ...BANK_TRANSACTION_LINK_INCLUDE,
+    const notification = await tx.notification.create({
+      data: {
+        userId: withdrawal.userId,
+        type: NotificationType.WITHDRAWAL_APPROVED,
+        title: 'Withdrawal approved',
+        message: withdrawal.holdTransactionId
+          ? `Your withdrawal of ${withdrawal.amount.toString()} Ks has been approved.`
+          : `Your withdrawal of ${withdrawal.amount.toString()} Ks has been approved and deducted from your balance.`,
+        payload: {
+          withdrawalId: withdrawal.id,
+          amount: withdrawal.amount.toNumber(),
         },
-      });
-      const wallet = await tx.wallet.findUniqueOrThrow({
-        where: { userId: withdrawal.userId },
-      });
-
-      // Inside the transaction, so the audit row commits with the approval
-      // (and rolls back with it).
-      await this.audit.record({
-        action: 'withdrawal.approve',
-        actor: admin,
-        target: {
-          type: 'withdrawal',
-          id: withdrawalId,
-          label: withdrawalLabel(updated),
-        },
-        before: withdrawalSnapshot(withdrawal),
-        after: withdrawalSnapshot(updated),
-        tx,
-      });
-
-      return { withdrawal: updated, notification, balance: wallet.balance };
+      },
     });
 
+    const updated = await tx.withdrawal.findUniqueOrThrow({
+      where: { id: withdrawalId },
+      include: {
+        user: { select: ADMIN_USER_SELECT },
+        ...BANK_TRANSACTION_LINK_INCLUDE,
+      },
+    });
+    const wallet = await tx.wallet.findUniqueOrThrow({
+      where: { userId: withdrawal.userId },
+    });
+
+    // Inside the transaction, so the audit row commits with the approval
+    // (and rolls back with it).
+    await this.audit.record({
+      action: 'withdrawal.approve',
+      actor: admin,
+      target: {
+        type: 'withdrawal',
+        id: withdrawalId,
+        label: withdrawalLabel(updated),
+      },
+      before: withdrawalSnapshot(withdrawal),
+      after: withdrawalSnapshot(updated),
+      ...(payoutAttemptId && {
+        metadata: { source: 'verified_payout_receipt', payoutAttemptId },
+      }),
+      tx,
+    });
+
+    return { withdrawal: updated, notification, balance: wallet.balance };
+  }
+
+  /** Runs in the same transaction as recording the Bank Monitor's receipt. */
+  async approveVerifiedPayoutWithin(
+    tx: Prisma.TransactionClient,
+    withdrawalId: string,
+    attemptId: string,
+  ): Promise<(() => void) | null> {
+    const withdrawal = await tx.withdrawal.findUnique({
+      where: { id: withdrawalId },
+    });
+    if (
+      withdrawal?.status !== WithdrawalStatus.PENDING ||
+      !withdrawal.holdTransactionId
+    ) {
+      return null;
+    }
+
+    const receipt = await tx.withdrawalPayoutPreparation.findUnique({
+      where: { attemptId },
+      select: {
+        withdrawalId: true,
+        state: true,
+        receiptKey: true,
+        receiptTxCode: true,
+        receiptOccurredAt: true,
+      },
+    });
+    if (
+      receipt?.withdrawalId !== withdrawalId ||
+      receipt.state !== 'RECEIPT_SAVED' ||
+      !receipt.receiptKey ||
+      !receipt.receiptTxCode ||
+      !receipt.receiptOccurredAt
+    ) {
+      return null;
+    }
+
+    const approval = await this.approveWithin(tx, withdrawal, null, attemptId);
+    return approval ? () => this.notifyWithdrawalApproved(approval) : null;
+  }
+
+  private notifyWithdrawalApproved(
+    result: NonNullable<Awaited<ReturnType<WithdrawalsService['approveWithin']>>>,
+  ) {
     this.realtimeGateway.notifyUserWithdrawalUpdated(result.withdrawal.userId, {
       id: result.withdrawal.id,
       change: 'status',
@@ -816,6 +855,26 @@ export class WithdrawalsService {
       result.withdrawal.userId,
       decimalToNumber(result.balance),
     );
+  }
+
+  async approve(withdrawalId: string, admin: AuthenticatedUser) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const withdrawal = await tx.withdrawal.findUnique({
+        where: { id: withdrawalId },
+      });
+      if (!withdrawal) throw new NotFoundException('Withdrawal not found');
+      // M-11/M-14: the approver is never the payee.
+      if (withdrawal.userId === admin.id) {
+        throw new ForbiddenException(SELF_APPROVE_WITHDRAWAL_MESSAGE);
+      }
+      return this.approveWithin(tx, withdrawal, admin);
+    });
+    if (!result) {
+      throw new ConflictException(
+        'This withdrawal has already been approved or rejected',
+      );
+    }
+    this.notifyWithdrawalApproved(result);
 
     const savedTransfer = await this.saveVerifiedTransferAccount(withdrawalId).catch(
       (error: unknown) => {

@@ -1,4 +1,5 @@
 import type { MinioService } from '../common/storage/minio.service';
+import type { Prisma } from '../generated/prisma/client';
 import type { PrismaService } from '../prisma/prisma.service';
 import type { WithdrawalsService } from '../withdrawals/withdrawals.service';
 import { PayoutPreparationService } from './payout-preparation.service';
@@ -15,16 +16,25 @@ describe('PayoutPreparationService', () => {
     withdrawalPayoutPreparation: preparation,
     withdrawal: { findUnique: jest.fn() },
     paymentAccount: { findUnique: jest.fn() },
+    $transaction: jest.fn(),
   };
   const storage = { uploadBuffer: jest.fn(), deleteObject: jest.fn() };
-  const withdrawals = { saveVerifiedTransferAccount: jest.fn() };
+  const withdrawals = {
+    approveVerifiedPayoutWithin: jest.fn().mockResolvedValue(null),
+    saveVerifiedTransferAccount: jest.fn(),
+  };
   const service = new PayoutPreparationService(
     prisma as unknown as PrismaService,
     storage as unknown as MinioService,
     withdrawals as unknown as WithdrawalsService,
   );
 
-  beforeEach(() => jest.resetAllMocks());
+  beforeEach(() => {
+    jest.resetAllMocks();
+    prisma.$transaction.mockImplementation((callback: (tx: Prisma.TransactionClient) => unknown) =>
+      callback(prisma as unknown as Prisma.TransactionClient),
+    );
+  });
   afterEach(() => jest.restoreAllMocks());
 
   it('allows an explicit immediate local retry for a ready payout without a receipt', async () => {
@@ -130,6 +140,7 @@ describe('PayoutPreparationService', () => {
       service.saveReceipt('attempt', 'kbz123456', png),
     ).resolves.toEqual({ recorded: true });
     expect(storage.uploadBuffer).not.toHaveBeenCalled();
+    expect(withdrawals.approveVerifiedPayoutWithin).toHaveBeenCalledWith(prisma, 'w', 'attempt');
     expect(withdrawals.saveVerifiedTransferAccount).toHaveBeenCalledWith('w');
   });
 
@@ -148,6 +159,8 @@ describe('PayoutPreparationService', () => {
     });
     const png = Buffer.from('89504e470d0a1a0a', 'hex');
     preparation.updateMany.mockResolvedValue({ count: 1 });
+    const notify = jest.fn();
+    withdrawals.approveVerifiedPayoutWithin.mockResolvedValueOnce(notify);
     const occurredAt = '2026-12-07T08:59:31.000Z';
     await service.saveReceipt('attempt', 'KBZ123456', png, occurredAt);
     expect(preparation.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -158,6 +171,25 @@ describe('PayoutPreparationService', () => {
       }),
     }));
     expect(withdrawals.saveVerifiedTransferAccount).toHaveBeenCalledWith('w');
+    expect(withdrawals.approveVerifiedPayoutWithin).toHaveBeenCalledWith(prisma, 'w', 'attempt');
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(notify.mock.invocationCallOrder[0]).toBeGreaterThan(
+      withdrawals.approveVerifiedPayoutWithin.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('removes an uncommitted screenshot when approval fails and saves no transfer details', async () => {
+    const png = Buffer.from('89504e470d0a1a0a', 'hex');
+    preparation.findUnique.mockResolvedValue({ state: 'READY', withdrawalId: 'w' });
+    preparation.updateMany.mockResolvedValue({ count: 1 });
+    storage.deleteObject.mockResolvedValue(undefined);
+    withdrawals.approveVerifiedPayoutWithin.mockRejectedValueOnce(new Error('approval failed'));
+    await expect(service.saveReceipt('attempt', 'KBZ123456', png, '2026-12-07T08:59:31.000Z'))
+      .rejects.toThrow('approval failed');
+    expect(storage.deleteObject).toHaveBeenCalledWith(
+      expect.stringContaining('withdrawal-preparations/attempt/'),
+    );
+    expect(withdrawals.saveVerifiedTransferAccount).not.toHaveBeenCalled();
   });
 
   it('recovers a unique ready payout without claiming or updating it', async () => {

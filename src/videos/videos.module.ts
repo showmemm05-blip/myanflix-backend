@@ -7,10 +7,14 @@ import { VideoDurationService } from './video-duration.service';
 import { VideosController } from './videos.controller';
 import { VideosService } from './videos.service';
 
+import { DownloadsController } from './downloads.controller';
+import { OfflinePackageService } from './offline-package.service';
+
 @Module({
   imports: [TrackingModule],
-  controllers: [VideosController],
+  controllers: [VideosController, DownloadsController],
   providers: [
+    OfflinePackageService,
     VideosService,
     VideoDurationService,
     VideoDiagnosisService,

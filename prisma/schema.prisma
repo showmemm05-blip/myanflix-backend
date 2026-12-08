@@ -341,6 +341,7 @@ enum AuditCategory {
 // ---------------------------------------------------------------------------
 
 model User {
+  offlineDownloads OfflineDownload[]
   id          String     @id @default(uuid())
   username    String     @unique
   password    String
@@ -703,6 +704,7 @@ model BankEventsBinding {
 /// streaming) is keyed on movieId, and an episode needs every bit of it
 /// unchanged. Series-ness is purely additive metadata on top.
 model Movie {
+  offlineDownloads OfflineDownload[]
   id            String           @id @default(uuid())
   title         String
   description   String
@@ -3075,4 +3077,15 @@ model AdSettings {
 
   @@index([updatedByUserId])
   @@map("ad_settings")
+}
+
+model OfflineDownload {
+  userId String
+  movieId String
+  deviceId String
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  movie Movie @relation(fields: [movieId], references: [id], onDelete: Cascade)
+  @@id([userId, movieId, deviceId])
+  @@index([movieId])
+  @@map("offline_downloads")
 }
