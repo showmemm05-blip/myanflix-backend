@@ -35,6 +35,7 @@ import type { MovieQualitySource } from './dto/movie-response.dto';
 import type { CreateMovieDto } from './dto/create-movie.dto';
 import type { UpdateMovieDto } from './dto/update-movie.dto';
 import { MovieSort, type MovieQueryDto } from './dto/movie-query.dto';
+import { buildRecommendationWeights } from './movie-recommendation-weights';
 
 /**
  * Every relation a Movie response carries. Exported because MovieResponseDto
@@ -352,6 +353,100 @@ export class MoviesService {
       );
     }
 
+    return { items, total, page, limit };
+  }
+
+  async getRecommendations(userId: string, query: PaginationQueryDto) {
+    const { page = 1, limit = 20 } = query;
+    const where = buildMovieWhere({}, Role.USER);
+    const select = {
+      id: true,
+      title: true,
+      country: true,
+      language: true,
+      genre: true,
+      categories: { select: { id: true } },
+    } satisfies Prisma.MovieSelect;
+
+    const [watches, searches] = await Promise.all([
+      this.prisma.watchHistory.findMany({
+        where: {
+          userId,
+          movie: where,
+          OR: [{ progress: { gt: 0 } }, { lastPosition: { gt: 0 } }],
+        },
+        orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
+        take: 16,
+        select: { progress: true, movie: { select } },
+      }),
+      this.prisma.searchQuery.findMany({
+        where: { userId },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 60,
+        select: { normalizedTerm: true },
+      }),
+    ]);
+    const terms = [
+      ...new Set(searches.map(({ normalizedTerm }) => normalizedTerm)),
+    ].slice(0, 12);
+    const [searchMovies, facets] = terms.length
+      ? await Promise.all([
+          this.prisma.movie.findMany({
+            where: { ...where, title: { in: terms, mode: 'insensitive' } },
+            select,
+          }),
+          this.getFacets(),
+        ])
+      : [[], undefined];
+    const weights = buildRecommendationWeights(
+      watches,
+      terms,
+      searchMovies,
+      facets,
+    );
+
+    // The limited set of taste signals does not limit which movies count as
+    // watched. The join checks the viewer's full history before slicing.
+    const [ranked, total] = await this.prisma.$transaction(
+      [
+        this.prisma.$queryRaw<{ id: string }[]>`
+        WITH preferences AS (SELECT ${JSON.stringify(weights)}::jsonb AS weights)
+        SELECT movie.id
+        FROM movies AS movie
+        CROSS JOIN preferences
+        LEFT JOIN watch_history AS watched
+          ON watched."movieId" = movie.id
+          AND watched."userId" = ${userId}
+          AND (watched.progress > 0 OR watched."lastPosition" > 0)
+        WHERE movie.status = 'PUBLISHED' AND movie."seriesId" IS NULL
+        ORDER BY (watched."movieId" IS NOT NULL), (
+          COALESCE((weights -> 'countries' ->> LOWER(BTRIM(movie.country)))::double precision, 0)
+          + COALESCE((weights -> 'languages' ->> LOWER(BTRIM(movie.language)))::double precision, 0)
+          + COALESCE((weights -> 'genres' ->> LOWER(BTRIM(movie.genre)))::double precision, 0)
+          + COALESCE((weights -> 'titles' ->> movie.id)::double precision, 0)
+          + CASE WHEN weights -> 'categories' <> '{}'::jsonb THEN COALESCE((
+              SELECT MAX((weights -> 'categories' ->> LOWER(relation."A"))::double precision)
+              FROM "_CategoryToMovie" AS relation
+              WHERE relation."B" = movie.id
+            ), 0) ELSE 0 END
+        ) DESC, movie."createdAt" DESC, movie.id DESC
+        LIMIT ${limit} OFFSET ${Math.min((page - 1) * limit, Number.MAX_SAFE_INTEGER)}
+      `,
+        this.prisma.movie.count({ where }),
+      ],
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+
+    if (ranked.length === 0) return { items: [], total, page, limit };
+    const movies = await this.prisma.movie.findMany({
+      where: { ...where, id: { in: ranked.map(({ id }) => id) } },
+      include: CATALOG_INCLUDE,
+    });
+    const byId = new Map(movies.map((movie) => [movie.id, movie]));
+    const items = ranked.flatMap(({ id }) => {
+      const movie = byId.get(id);
+      return movie ? [movie] : [];
+    });
     return { items, total, page, limit };
   }
 

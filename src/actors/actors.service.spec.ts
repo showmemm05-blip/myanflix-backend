@@ -104,6 +104,31 @@ describe('ActorsService', () => {
       });
     });
 
+    it('filters by a published standalone movie and name before pagination', async () => {
+      await service.findAll({ credits: 'movies', search: 'kyaw' }, Role.ADMIN);
+
+      const where = {
+        name: { contains: 'kyaw', mode: 'insensitive' },
+        movies: { some: { seriesId: null, status: MovieStatus.PUBLISHED } },
+      };
+      expect(argsOf().where).toEqual(where);
+      expect(prisma.actor.count).toHaveBeenCalledWith({ where });
+    });
+
+    it('includes both show and episode credits for published series', async () => {
+      await service.findAll({ credits: 'series' }, Role.USER);
+
+      const published = { status: SeriesStatus.PUBLISHED };
+      const where = {
+        OR: [
+          { series: { some: published } },
+          { movies: { some: { series: { is: published } } } },
+        ],
+      };
+      expect(argsOf().where).toEqual(where);
+      expect(prisma.actor.count).toHaveBeenCalledWith({ where });
+    });
+
     it('counts STANDALONE movies only — an episode is a Movie row but GET /movies never lists it', async () => {
       await service.findAll({});
       expect(argsOf().include).toEqual({

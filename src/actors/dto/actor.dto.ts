@@ -1,5 +1,6 @@
 import { PartialType } from '@nestjs/mapped-types';
 import {
+  IsIn,
   IsOptional,
   IsString,
   IsUrl,
@@ -32,4 +33,9 @@ export class ActorQueryDto extends PaginationQueryDto {
   @IsString()
   @MaxLength(200)
   search?: string;
+
+  /** Limits discovery to actors credited in the published catalogue. */
+  @IsOptional()
+  @IsIn(['movies', 'series'])
+  credits?: 'movies' | 'series';
 }

@@ -622,6 +622,7 @@ describe('MoviesController — guest catalogue (@OptionalAuth)', () => {
     findByIdOrThrow: jest.Mock;
     getFacets: jest.Mock;
     getMostPurchased: jest.Mock;
+    getRecommendations: jest.Mock;
   };
   let passportCanActivate: jest.SpyInstance;
 
@@ -678,6 +679,9 @@ describe('MoviesController — guest catalogue (@OptionalAuth)', () => {
         years: null,
       }),
       getMostPurchased: jest.fn().mockResolvedValue([]),
+      getRecommendations: jest
+        .fn()
+        .mockResolvedValue({ items: [], total: 0, page: 2, limit: 3 }),
     };
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -769,5 +773,35 @@ describe('MoviesController — guest catalogue (@OptionalAuth)', () => {
       .expect(401);
 
     expect(moviesService.findAll).not.toHaveBeenCalled();
+  });
+
+  it('requires a valid token for recommendations', async () => {
+    passportCanActivate.mockImplementation(() => {
+      throw new UnauthorizedException();
+    });
+
+    await request(app.getHttpServer())
+      .get('/movies/recommendations')
+      .expect(401);
+    expect(moviesService.getRecommendations).not.toHaveBeenCalled();
+  });
+
+  it('scopes recommendations to the signed-in viewer and prevents shared caching', async () => {
+    await request(app.getHttpServer())
+      .get('/movies/recommendations?page=2&limit=3')
+      .set('Authorization', 'Bearer staff-token')
+      .expect('Cache-Control', 'private, no-store')
+      .expect(200, { items: [], total: 0, page: 2, limit: 3 });
+
+    expect(moviesService.getRecommendations).toHaveBeenCalledWith(
+      admin.id,
+      expect.objectContaining({ page: 2, limit: 3 }),
+    );
+
+    await request(app.getHttpServer())
+      .get('/movies/recommendations?userId=someone-else')
+      .set('Authorization', 'Bearer staff-token')
+      .expect(400);
+    expect(moviesService.getRecommendations).toHaveBeenCalledTimes(1);
   });
 });

@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   HttpCode,
   HttpStatus,
   Param,
@@ -14,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { OptionalAuth } from '../common/decorators/optional-auth.decorator';
+import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { MinioService } from '../common/storage/minio.service';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import { MovieStatus, Role } from '../generated/prisma/client';
@@ -97,6 +99,24 @@ export class MoviesController {
     return movies.map((m) =>
       MovieResponseDto.fromEntity(m, this.resolveImageUrl),
     );
+  }
+
+  @Get('recommendations')
+  @Header('Cache-Control', 'private, no-store')
+  async getRecommendations(
+    @Query() query: PaginationQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    const { items, ...page } = await this.moviesService.getRecommendations(
+      user.id,
+      query,
+    );
+    return {
+      ...page,
+      items: items.map((movie) =>
+        MovieResponseDto.fromEntity(movie, this.resolveImageUrl),
+      ),
+    };
   }
 
   /** Guests see PUBLISHED movies only — anything else is a 404 for them, same as for a regular user. */

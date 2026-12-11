@@ -23,6 +23,12 @@ import type {
   UpdateActorDto,
 } from './dto/actor.dto';
 
+function standaloneMovieWhere(publishedOnly: boolean): Prisma.MovieWhereInput {
+  return publishedOnly
+    ? { seriesId: null, status: MovieStatus.PUBLISHED }
+    : { seriesId: null };
+}
+
 /**
  * `movies` counts STANDALONE films only. An episode is a Movie row too
  * (seriesId set), but GET /movies never lists episodes, so counting them
@@ -33,11 +39,7 @@ function movieCountInclude(publishedOnly: boolean) {
   return {
     _count: {
       select: {
-        movies: {
-          where: publishedOnly
-            ? { seriesId: null, status: MovieStatus.PUBLISHED }
-            : { seriesId: null },
-        },
+        movies: { where: standaloneMovieWhere(publishedOnly) },
       },
     },
   } satisfies Prisma.ActorInclude;
@@ -76,13 +78,24 @@ export class ActorsService {
    * scrolled by recency, so alphabetical is the useful order.
    */
   async findAll(query: ActorQueryDto, viewerRole?: Role) {
-    const publishedOnly = publishedOnlyFor(viewerRole);
+    const publishedOnly = !!query.credits || publishedOnlyFor(viewerRole);
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
 
     const where: Prisma.ActorWhereInput = {};
     if (query.search) {
       where.name = { contains: query.search, mode: 'insensitive' };
+    }
+    if (query.credits === 'movies') {
+      where.movies = { some: standaloneMovieWhere(true) };
+    }
+    if (query.credits === 'series') {
+      const publishedSeries = { status: SeriesStatus.PUBLISHED };
+      // An actor can be credited on the show itself or on one of its episodes.
+      where.OR = [
+        { series: { some: publishedSeries } },
+        { movies: { some: { series: { is: publishedSeries } } } },
+      ];
     }
 
     const [rows, total] = await this.prisma.$transaction([
