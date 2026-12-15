@@ -46,6 +46,14 @@ export class PurchaseLineDto {
   @Min(1)
   @Max(LOTTERY_SETTINGS_LIMITS.maxPerNumberMax)
   quantity!: number;
+
+  // Legacy first purchases report no holdings. A repeat purchase must
+  // confirm how many tickets are already owned, even from another device.
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(LOTTERY_SETTINGS_LIMITS.maxPerNumberMax)
+  expectedHeld?: number;
 }
 
 /**

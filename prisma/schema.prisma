@@ -439,6 +439,7 @@ model User {
   searchQueries                       SearchQuery[]
   watchActivities                     WatchActivity[]
   sessions                            UserSession[]
+  pendingSignIns                      SessionSwitch[]
   bookReadingProgress                 BookReadingProgress[]
   auditLogs                           AuditLog[]
   homePromosCreated                   HomePromo[]                 @relation("HomePromoCreatedBy")
@@ -513,6 +514,7 @@ model AppRolePermission {
 /// Server-side record of issued refresh tokens so /auth/logout can revoke a
 /// session instead of only relying on short-lived access tokens expiring.
 model RefreshToken {
+  platform ClientPlatform?
   id        String   @id @default(uuid())
   userId    String
   tokenHash String
@@ -525,6 +527,20 @@ model RefreshToken {
   @@index([userId])
   @@index([expiresAt])
   @@map("refresh_tokens")
+}
+
+/// Short-lived proof of a completed customer login awaiting explicit handoff.
+model SessionSwitch {
+  tokenHash       String         @id
+  userId          String
+  target          ClientPlatform
+  sessionVersion  DateTime?
+  expiresAt       DateTime
+  user            User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("session_switches")
 }
 
 /// A one-time code for phone+OTP signup/login. Not tied to a userId — the
@@ -1581,6 +1597,7 @@ model Deposit {
 /// debits and writes a COMPLETED WITHDRAWAL row, rejecting one moves no
 /// money. Unlike Deposit's `accountName` (who the user says they sent
 /// FROM), these three fields describe where the admin should send money TO.
+/// Expression index withdrawals_pending_destination_amount_key in SQL guards pending duplicates.
 model Withdrawal {
   id                       String           @id @default(uuid())
   userId                   String
@@ -1737,6 +1754,7 @@ model WithdrawalPayoutPreparation {
 /// row is the evidence that stays even when no deposit ever claims it, and
 /// the link between the two is what lets a deposit submitted AFTER its
 /// transfer match at create time instead of waiting for the phone's retry.
+/// Expression index bank_transactions_full_code_key in SQL guards full bank IDs.
 model BankTransaction {
   id                 String                   @id @default(uuid())
   /// The phone's sha256 event key — UNIQUE, so a re-post never duplicates.
@@ -1906,6 +1924,7 @@ model PaymentAccount {
 /// (ADJUSTMENT_CREDIT/ADJUSTMENT_DEBIT), same convention as
 /// Transaction/Wallet.
 model PaymentAccountTransaction {
+  manualRequestKey    String?                       @unique @db.Uuid
   id                  String                        @id @default(uuid())
   paymentAccountId    String
   type                PaymentAccountTransactionType
@@ -3158,4 +3177,13 @@ model WalletRequestReceipt {
 
   @@id([userId, operation, requestKey])
   @@map("wallet_request_receipts")
+}
+
+/// Cross-worker exclusion during long-running object storage operations.
+model UploadOperationClaim {
+  resource  String   @id
+  token     String   @db.Uuid
+  startedAt DateTime @default(now())
+
+  @@map("upload_operation_claims")
 }

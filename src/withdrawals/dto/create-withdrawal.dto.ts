@@ -12,8 +12,7 @@ import {
 import { normalizeCodeInput } from '../../withdrawal-code/withdrawal-code.rules';
 
 export class CreateWithdrawalDto {
-  /** Older clients omit this key. Updated clients persist one per pending intent. */
-  @IsOptional()
+  /** Mandatory on the wire. Retries reuse the key until the outcome is known. */
   @IsUUID('4')
   idempotencyKey?: string;
 

@@ -1,3 +1,5 @@
+import type { ClientPlatform } from '../../generated/prisma/client';
+
 export interface JwtPayload {
   sub: string;
   /**
@@ -19,4 +21,5 @@ export interface JwtPayload {
 export interface RefreshPayload {
   sub: string;
   jti: string;
+  platform?: ClientPlatform;
 }

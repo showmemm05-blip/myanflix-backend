@@ -37,6 +37,7 @@ describe('FeedbackService', () => {
   let service: FeedbackService;
   let prisma: {
     feedback: {
+      findFirst: jest.Mock;
       create: jest.Mock;
       count: jest.Mock;
       findMany: jest.Mock;
@@ -50,6 +51,7 @@ describe('FeedbackService', () => {
 
     prisma = {
       feedback: {
+        findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue(createdRow()),
         count: jest.fn().mockResolvedValue(0),
         findMany: jest.fn().mockResolvedValue([]),
@@ -72,6 +74,17 @@ describe('FeedbackService', () => {
     }).compile();
 
     service = module.get(FeedbackService);
+  });
+
+  it('blocks an identical post during the double-submit window', async () => {
+    prisma.feedback.findFirst.mockResolvedValue({ id: 'existing' });
+    await expect(
+      service.create('user-1', {
+        category: FeedbackCategory.BUG,
+        message: 'Still broken',
+      }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(prisma.feedback.create).not.toHaveBeenCalled();
   });
 
   describe('create — rate limit', () => {

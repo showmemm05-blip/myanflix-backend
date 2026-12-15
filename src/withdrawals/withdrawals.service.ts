@@ -1,3 +1,4 @@
+import { isUniqueViolation } from '../auth/unique-violation.util';
 import {
   BadRequestException,
   ConflictException,
@@ -35,7 +36,11 @@ import {
 } from './withdrawal-admin-query';
 import type { VerificationReviewDto } from '../deposits/dto/verification-review.dto';
 import { BANK_TRANSACTION_LINK_INCLUDE } from '../bank-events/deposit-risk';
-import { lockPayoutWithdrawal, mayHavePaid, payoutPreparationState } from '../bank-events/payout-preparation-state';
+import {
+  lockPayoutWithdrawal,
+  mayHavePaid,
+  payoutPreparationState,
+} from '../bank-events/payout-preparation-state';
 import {
   findWithdrawalCodeTwins,
   flagWithdrawalCodeTwins,
@@ -392,11 +397,20 @@ export class WithdrawalsService {
       userId,
       'withdrawal',
       dto,
-      [dto.amount, dto.accountType, dto.accountName, dto.accountNumber, dto.bankName ?? null],
+      [
+        dto.amount,
+        dto.accountType,
+        dto.accountName,
+        dto.accountNumber,
+        dto.bankName ?? null,
+      ],
       async () => {
         const { minWithdrawalAmount, maxWithdrawalAmount } =
           await this.financeSettingsService.getLimits();
-        if (dto.amount < minWithdrawalAmount || dto.amount > maxWithdrawalAmount) {
+        if (
+          dto.amount < minWithdrawalAmount ||
+          dto.amount > maxWithdrawalAmount
+        ) {
           throw new BadRequestException(
             `Withdrawal amount must be between ${minWithdrawalAmount.toLocaleString('en-US')} and ${maxWithdrawalAmount.toLocaleString('en-US')} Ks`,
           );
@@ -435,27 +449,44 @@ export class WithdrawalsService {
             status: TransactionStatus.PENDING,
           },
         });
-        const withdrawal = await tx.withdrawal.create({
-          data: {
-            userId,
-            amount: dto.amount,
-            accountType: dto.accountType,
-            accountName: dto.accountName,
-            accountNumber: dto.accountNumber,
-            // Snapshot of what the user asked for on THIS request —
-            // deliberately taken straight from the DTO with no profile lookup
-            // anywhere in this method, so a payout always reflects the details
-            // submitted with it.
-            bankName: dto.bankName ?? null,
-            holdTransactionId: hold.id,
-          },
-        });
+        const withdrawal = await tx.withdrawal
+          .create({
+            data: {
+              userId,
+              amount: dto.amount,
+              accountType: dto.accountType,
+              accountName: dto.accountName,
+              accountNumber: dto.accountNumber,
+              // Snapshot of what the user asked for on THIS request —
+              // deliberately taken straight from the DTO with no profile lookup
+              // anywhere in this method, so a payout always reflects the details
+              // submitted with it.
+              bankName: dto.bankName ?? null,
+              holdTransactionId: hold.id,
+            },
+          })
+          .catch((error: unknown) => {
+            // Let the exception escape the transaction: the losing debit and
+            // ledger hold must roll back with this competing request.
+            if (!isUniqueViolation(error)) throw error;
+            throw new ConflictException(
+              'An identical withdrawal is already pending. Check your wallet history.',
+            );
+          });
         return {
-          response: { ...this.toResponse(withdrawal), balanceAfter: decimalToNumber(held.balance) },
+          response: {
+            ...this.toResponse(withdrawal),
+            balanceAfter: decimalToNumber(held.balance),
+          },
           afterCommit: async () => {
             const user = await this.prisma.user.findUniqueOrThrow({
               where: { id: userId },
-              select: { username: true, displayName: true, phone: true, email: true },
+              select: {
+                username: true,
+                displayName: true,
+                phone: true,
+                email: true,
+              },
             });
 
             this.realtimeGateway.notifyAdminsWithdrawalCreated({
@@ -855,7 +886,9 @@ export class WithdrawalsService {
   }
 
   private notifyWithdrawalApproved(
-    result: NonNullable<Awaited<ReturnType<WithdrawalsService['approveWithin']>>>,
+    result: NonNullable<
+      Awaited<ReturnType<WithdrawalsService['approveWithin']>>
+    >,
   ) {
     this.realtimeGateway.notifyUserWithdrawalUpdated(result.withdrawal.userId, {
       id: result.withdrawal.id,
@@ -885,12 +918,18 @@ export class WithdrawalsService {
     );
   }
 
-  private async verifyManualSettlement(tx: Prisma.TransactionClient, withdrawalId: string) {
+  private async verifyManualSettlement(
+    tx: Prisma.TransactionClient,
+    withdrawalId: string,
+  ) {
     const preparation = await tx.withdrawalPayoutPreparation.findUnique({
-      where: { withdrawalId }, select: { state: true },
+      where: { withdrawalId },
+      select: { state: true },
     });
     if (preparation && mayHavePaid(preparation.state)) {
-      throw new ConflictException('Reconcile the bank payout before settling this withdrawal.');
+      throw new ConflictException(
+        'Reconcile the bank payout before settling this withdrawal.',
+      );
     }
   }
 
@@ -915,15 +954,15 @@ export class WithdrawalsService {
     }
     this.notifyWithdrawalApproved(result);
 
-    const savedTransfer = await this.saveVerifiedTransferAccount(withdrawalId).catch(
-      (error: unknown) => {
-        this.logger.error(
-          `Could not save the verified transfer account for ${withdrawalId}`,
-          error,
-        );
-        return null;
-      },
-    );
+    const savedTransfer = await this.saveVerifiedTransferAccount(
+      withdrawalId,
+    ).catch((error: unknown) => {
+      this.logger.error(
+        `Could not save the verified transfer account for ${withdrawalId}`,
+        error,
+      );
+      return null;
+    });
 
     // The match must not depend on the ORDER of events. Staff sometimes pay
     // first and press approve a minute later (27 Sep: sent 01:37:01 by the
@@ -1113,7 +1152,8 @@ export class WithdrawalsService {
     admin: AuthenticatedUser,
   ) {
     const saved = await this.saveTransferAccount(withdrawalId, { dto, admin });
-    if (!saved) throw new ConflictException('The transfer account could not be saved.');
+    if (!saved)
+      throw new ConflictException('The transfer account could not be saved.');
     return saved;
   }
 
@@ -1125,12 +1165,17 @@ export class WithdrawalsService {
     tx: Prisma.TransactionClient,
     withdrawal: Withdrawal,
   ): Promise<UpdateTransferAccountDto | null> {
-    if (withdrawal.transferAccountType || withdrawal.transferPaymentAccountId) return null;
+    if (withdrawal.transferAccountType || withdrawal.transferPaymentAccountId)
+      return null;
     const receipt = await tx.withdrawalPayoutPreparation.findUnique({
       where: { withdrawalId: withdrawal.id },
       include: { paymentAccount: true },
     });
-    if (receipt?.state !== 'RECEIPT_SAVED' || !receipt.receiptKey || !receipt.receiptTxCode) {
+    if (
+      receipt?.state !== 'RECEIPT_SAVED' ||
+      !receipt.receiptKey ||
+      !receipt.receiptTxCode
+    ) {
       return null;
     }
 
@@ -1185,7 +1230,8 @@ export class WithdrawalsService {
         );
       }
 
-      const dto = manual?.dto ?? (await this.claimReceiptTransferAccount(tx, withdrawal));
+      const dto =
+        manual?.dto ?? (await this.claimReceiptTransferAccount(tx, withdrawal));
       if (!dto) return null;
       const oldPaymentAccountId = withdrawal.transferPaymentAccountId;
       const newPaymentAccountId = dto.paymentAccountId ?? null;

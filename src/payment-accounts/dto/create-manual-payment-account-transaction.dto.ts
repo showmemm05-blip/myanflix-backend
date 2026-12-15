@@ -4,6 +4,7 @@ import {
   IsOptional,
   IsPositive,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
 } from 'class-validator';
@@ -23,6 +24,9 @@ const MANUAL_TYPES = [
 ] as const;
 
 export class CreateManualPaymentAccountTransactionDto {
+  @IsUUID('4')
+  idempotencyKey!: string;
+
   @IsIn(MANUAL_TYPES)
   type!: (typeof MANUAL_TYPES)[number];
 

@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -58,6 +59,20 @@ export class FeedbackService {
     // rollback that a 429 thrown in here causes.
     const created = await this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('feedback.create'), hashtext(${userId}))`;
+
+      // The posting quota alone allows two identical requests in the same
+      // burst. Compare within the per-account transaction lock.
+      const duplicate = await tx.feedback.findFirst({
+        where: {
+          userId,
+          category: dto.category,
+          message,
+          createdAt: { gte: new Date(Date.now() - 10_000) },
+        },
+        select: { id: true },
+      });
+      if (duplicate)
+        throw new ConflictException('This feedback was just submitted.');
 
       const windowStart = new Date(Date.now() - FEEDBACK_RATE_WINDOW_MS);
       const recentCount = await tx.feedback.count({

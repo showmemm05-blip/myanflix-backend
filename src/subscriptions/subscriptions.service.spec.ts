@@ -33,7 +33,12 @@ describe('SubscriptionsService', () => {
   let realtimeGateway: { notifyUserBalanceUpdated: jest.Mock };
   let audit: { record: jest.Mock };
   let tx: {
-    subscriptionPlan: { create: jest.Mock; update: jest.Mock };
+    $queryRaw: jest.Mock;
+    subscriptionPlan: {
+      create: jest.Mock;
+      update: jest.Mock;
+      findUnique: jest.Mock;
+    };
     userSubscription: { findFirst: jest.Mock; create: jest.Mock };
     transaction: { create: jest.Mock };
     wallet: { findUniqueOrThrow: jest.Mock };
@@ -55,7 +60,9 @@ describe('SubscriptionsService', () => {
       findUnique: jest.fn(),
     };
     tx = {
+      $queryRaw: jest.fn().mockResolvedValue([{ status: 'ACTIVE' }]),
       subscriptionPlan: {
+        findUnique: subscriptionPlan.findUnique,
         create: subscriptionPlan.create,
         update: subscriptionPlan.update,
       },

@@ -164,7 +164,9 @@ describe('LotteryPurchasesService', () => {
       // The row lock answers nothing useful; nextval answers the sequence.
       $queryRaw: jest.fn((...call: RawCall) =>
         Promise.resolve(
-          call[0].join('').includes('nextval') ? [{ seq: 42 }] : [],
+          call[0].join('').includes('nextval')
+            ? [{ seq: 42 }]
+            : [{ status: 'ACTIVE' }],
         ),
       ),
     };
@@ -340,7 +342,10 @@ describe('LotteryPurchasesService', () => {
       await expect(
         service.create(
           user,
-          { ...BASKET, lines: [{ number: '123456', quantity: 2 }] },
+          {
+            ...BASKET,
+            lines: [{ number: '123456', quantity: 2, expectedHeld: 18 }],
+          },
           NOW,
         ),
       ).resolves.toMatchObject({ total: 2000 });

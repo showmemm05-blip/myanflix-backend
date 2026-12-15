@@ -47,6 +47,7 @@ const MONEY_DTOS: ReadonlyArray<
     {
       amount: 5000,
       accountType: 'KBZPay',
+      idempotencyKey: UUID,
       accountName: 'Mg Mg',
       accountNumber: '09000000000',
     },
@@ -66,7 +67,7 @@ const MONEY_DTOS: ReadonlyArray<
     'CreateManualPaymentAccountTransactionDto',
     CreateManualPaymentAccountTransactionDto,
     'amount',
-    { type: 'MANUAL_CREDIT', amount: 5000 },
+    { type: 'MANUAL_CREDIT', amount: 5000, idempotencyKey: UUID },
   ],
   ['CreatePlanDto', CreatePlanDto, 'price', { name: 'Basic', price: 5000 }],
   ['UpdatePlanDto', UpdatePlanDto, 'price', { price: 5000 }],

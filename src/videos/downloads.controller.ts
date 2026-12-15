@@ -51,8 +51,11 @@ export class DownloadsController {
     @Param('movieId', ParseUUIDPipe) movieId: string,
     @Param('deviceId', ParseUUIDPipe) deviceId: string,
   ) {
-    await this.db.offlineDownload.deleteMany({
-      where: { userId: user.id, movieId, deviceId },
+    await this.db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id} FOR UPDATE`;
+      await tx.offlineDownload.deleteMany({
+        where: { userId: user.id, movieId, deviceId },
+      });
     });
     return { removed: true };
   }
@@ -135,13 +138,27 @@ export class DownloadsController {
         }),
       ),
     });
-    if (product.state === 'preparing') return { ...product, expiresAt };
-    return {
-      state: 'ready',
-      expiresAt,
-      bytes: product.bytes,
-      version: product.version,
-      url: this.storage.offlineUrl(product.key, expiresAt),
-    };
+    // Packaging runs outside database locks. A removal may have freed the
+    // slot in the meantime, so check it before issuing a fresh signed URL.
+    return this.db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${user.id} FOR UPDATE`;
+      const reserved = await tx.offlineDownload.findUnique({
+        where: {
+          userId_movieId_deviceId: { userId: user.id, movieId, deviceId },
+        },
+      });
+      if (!reserved || expiresAt.getTime() <= Date.now())
+        throw new ConflictException(
+          'Download reservation is no longer active.',
+        );
+      if (product.state === 'preparing') return { ...product, expiresAt };
+      return {
+        state: 'ready',
+        expiresAt,
+        bytes: product.bytes,
+        version: product.version,
+        url: this.storage.offlineUrl(product.key, expiresAt),
+      };
+    });
   }
 }

@@ -66,7 +66,9 @@ describe('AuthService — phone OTP', () => {
   let usersService: { findByPhone: jest.Mock; create: jest.Mock };
   let otpService: { requestOtp: jest.Mock; verifyOtp: jest.Mock };
   let prisma: {
-    refreshToken: { create: jest.Mock };
+    $queryRaw: jest.Mock;
+    sessionSwitch: { deleteMany: jest.Mock };
+    refreshToken: { findMany: jest.Mock; create: jest.Mock };
     user: { update: jest.Mock };
     $transaction: jest.Mock;
   };
@@ -83,7 +85,14 @@ describe('AuthService — phone OTP', () => {
       verifyOtp: jest.fn().mockResolvedValue(undefined),
     };
     prisma = {
-      refreshToken: { create: jest.fn().mockResolvedValue({}) },
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValue([{ role: 'USER', status: 'ACTIVE' }]),
+      sessionSwitch: { deleteMany: jest.fn() },
+      refreshToken: {
+        findMany: jest.fn().mockResolvedValue([]),
+        create: jest.fn().mockResolvedValue({}),
+      },
       user: { update: jest.fn().mockResolvedValue({}) },
       $transaction: jest.fn(),
     };
@@ -716,7 +725,16 @@ describe('AuthService — session tracking on sign-in', () => {
           provide: PrismaService,
           useValue: {
             $transaction: jest.fn((run: (tx: unknown) => Promise<unknown>) =>
-              run({ refreshToken: { create: jest.fn() } }),
+              run({
+                $queryRaw: jest
+                  .fn()
+                  .mockResolvedValue([{ role: 'USER', status: 'ACTIVE' }]),
+                sessionSwitch: { deleteMany: jest.fn() },
+                refreshToken: {
+                  findMany: jest.fn().mockResolvedValue([]),
+                  create: jest.fn(),
+                },
+              }),
             ),
             refreshToken: { create: jest.fn().mockResolvedValue({}) },
           },

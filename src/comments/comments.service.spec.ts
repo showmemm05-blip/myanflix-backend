@@ -86,6 +86,7 @@ describe('CommentsService', () => {
     $executeRaw: jest.Mock;
     $queryRaw: jest.Mock;
     comment: {
+      findFirst: jest.Mock;
       create: jest.Mock;
       count: jest.Mock;
       findMany: jest.Mock;
@@ -115,6 +116,7 @@ describe('CommentsService', () => {
       $executeRaw: jest.fn().mockResolvedValue(0),
       $queryRaw: jest.fn().mockResolvedValue([]),
       comment: {
+        findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue(createdRow()),
         count: jest.fn().mockResolvedValue(0),
         findMany: jest.fn().mockResolvedValue([]),
@@ -151,6 +153,14 @@ describe('CommentsService', () => {
     }).compile();
 
     service = module.get(CommentsService);
+  });
+
+  it('blocks an identical post during the double-submit window', async () => {
+    prisma.comment.findFirst.mockResolvedValue({ id: 'existing' });
+    await expect(
+      service.create('user-1', { movieId: MOVIE_ID, body: 'Great' }),
+    ).rejects.toMatchObject({ status: 409 });
+    expect(prisma.comment.create).not.toHaveBeenCalled();
   });
 
   describe('create — exactly one of movieId / seriesId / bookId', () => {

@@ -9,7 +9,12 @@ import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import type { StringValue } from 'ms';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { OtpPurpose, Role, UserStatus } from '../generated/prisma/client';
+import {
+  ClientPlatform,
+  OtpPurpose,
+  Role,
+  UserStatus,
+} from '../generated/prisma/client';
 import type { Prisma, User } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { UsersService } from '../users/users.service';
@@ -22,6 +27,9 @@ import type { AuthenticatedUser } from './types/authenticated-user.type';
 import type { JwtPayload, RefreshPayload } from './types/jwt-payload.type';
 import { PASSWORD_SALT_ROUNDS } from './password.constants';
 import { SessionRevocationService } from './session-revocation.service';
+import { requestClientContext } from '../common/storage/request-host.context';
+import { CodedHttpException } from '../common/errors/coded-http.exception';
+import { consumeSwitch, stageSwitch, switchDigest } from './session-switch';
 import { isUniqueViolation } from './unique-violation.util';
 
 export interface AuthTokens {
@@ -298,31 +306,65 @@ export class AuthService {
     if (user.status !== 'ACTIVE') {
       throw new UnauthorizedException('This account is no longer active');
     }
-    const authenticatedUser: AuthenticatedUser = {
-      id: user.id,
-      username: user.username,
-      role: user.role,
-      appRoleId: user.appRoleId,
-    };
-    // A successful customer login replaces the prior phone/browser session.
-    // Refresh and staff sign-in deliberately do not take this path. If signing
-    // or storing the new pair fails, the old session survives the rollback.
-    const customer = user.role === Role.USER;
-    const tokens = customer
-      ? await this.prisma.$transaction(async (tx) => {
-          const cutoff = await this.sessions.revokeAll(user.id, {
-            client: tx,
-            customerSignIn: true,
-          });
-          return this.issueTokens(authenticatedUser, tx, cutoff);
-        })
-      : await this.issueTokens(authenticatedUser);
-    if (customer) this.sessions.disconnectUser(user.id);
+    const authenticatedUser = toAuthenticatedUser(user);
+    if (user.role !== Role.USER) {
+      const tokens = await this.issueTokens(authenticatedUser);
+      return this.finishSignIn(authenticatedUser, tokens);
+    }
+
+    const outcome = await this.prisma.$transaction(async (tx) => {
+      const pending = await stageSwitch(tx, user.id);
+      if (pending) return { pending };
+      return { tokens: await this.replaceSession(tx, authenticatedUser) };
+    });
+
+    // Signal the confirmation only after its proof has committed. Older
+    // clients see an error and cannot mistake a pending login for tokens.
+    if (outcome.pending) {
+      throw new CodedHttpException(
+        409,
+        'SESSION_SWITCH_REQUIRED',
+        'Confirm before signing out your other device.',
+        outcome.pending,
+      );
+    }
+    return this.finishSignIn(authenticatedUser, outcome.tokens);
+  }
+
+  async confirmSwitch(switchToken: string) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const user = toAuthenticatedUser(await consumeSwitch(tx, switchToken));
+      return { user, tokens: await this.replaceSession(tx, user) };
+    });
+    return this.finishSignIn(result.user, result.tokens);
+  }
+
+  async cancelSwitch(switchToken: string) {
+    await this.prisma.sessionSwitch.deleteMany({
+      where: { tokenHash: switchDigest(switchToken) },
+    });
+    return { cancelled: true };
+  }
+
+  private async replaceSession(
+    tx: Prisma.TransactionClient,
+    user: AuthenticatedUser,
+  ) {
+    const cutoff = await this.sessions.revokeAll(user.id, {
+      client: tx,
+      customerSignIn: true,
+    });
+    await tx.sessionSwitch.deleteMany({ where: { userId: user.id } });
+    return this.issueTokens(user, tx, cutoff);
+  }
+
+  private finishSignIn(user: AuthenticatedUser, tokens: AuthTokens) {
+    if (user.role === Role.USER) this.sessions.disconnectUser(user.id);
     this.trackingService.fireAndForget(
       'session start',
       this.trackingService.startSession(user.id),
     );
-    return { user: authenticatedUser, ...tokens };
+    return { user, ...tokens };
   }
 
   /**
@@ -434,6 +476,7 @@ export class AuthService {
         toAuthenticatedUser(account),
         tx,
         account.sessionsRevokedAt?.getTime(),
+        payload.platform ?? requestClientContext().platform,
       );
     });
     if (!tokens) {
@@ -498,6 +541,7 @@ export class AuthService {
     user: AuthenticatedUser,
     client: Prisma.TransactionClient | PrismaService = this.prisma,
     cutoff = 0,
+    platform: ClientPlatform = requestClientContext().platform,
   ): Promise<AuthTokens> {
     // The refresh row's id doubles as the session id (`sid`) the access
     // token carries — what a self-service password change keeps signed in.
@@ -518,7 +562,7 @@ export class AuthService {
     const refreshExpiresIn = this.configService.get<string>(
       'JWT_REFRESH_EXPIRES_IN',
     )! as StringValue;
-    const refreshPayload: RefreshPayload = { sub: user.id, jti };
+    const refreshPayload: RefreshPayload = { sub: user.id, jti, platform };
     const refreshToken = await this.jwtService.signAsync(refreshPayload, {
       secret: this.configService.get<string>('JWT_REFRESH_SECRET'),
       expiresIn: refreshExpiresIn,
@@ -529,6 +573,7 @@ export class AuthService {
         id: jti,
         userId: user.id,
         tokenHash: hashToken(refreshToken),
+        platform,
         expiresAt: new Date(Date.now() + parseDurationMs(refreshExpiresIn)),
       },
     });

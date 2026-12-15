@@ -14,6 +14,7 @@ import { BankEventsService } from './bank-events.service';
 import { PaymentAccountEvents } from '../payment-accounts/payment-account-events';
 import type { BankEventDto } from './dto/bank-event-batch.dto';
 
+const bankTime = new Date(Date.now() - 60_000);
 const KEY = 'd'.repeat(64);
 const ACCOUNT = '11111111-1111-4111-8111-111111111111';
 const PNG = Buffer.concat([
@@ -31,7 +32,7 @@ function event(overrides: Partial<BankEventDto> = {}): BankEventDto {
     currency: 'MMK',
     txCode: 'KBZ20260918AB12CD',
     txCodeLast6: 'AB12CD',
-    occurredAt: '2026-09-18T09:00:00.000Z',
+    occurredAt: bankTime.toISOString(),
     ...overrides,
   };
 }
@@ -50,7 +51,7 @@ function storedRow(overrides: Record<string, unknown> = {}) {
     txCodeLast6: 'AB12CD',
     // Recent by the bank's clock, so the read-time view is WAITING (not
     // UNCLAIMED) whatever day the suite runs on.
-    occurredAt: new Date(Date.now() - 60_000),
+    occurredAt: bankTime,
     postedAt: new Date(Date.now() - 55_000),
     counterparty: null,
     screenshotKey: null,
@@ -88,6 +89,7 @@ describe('BankEventsService', () => {
       updateMany: jest.Mock;
     };
     $transaction: jest.Mock;
+    $executeRaw: jest.Mock;
     $queryRaw: jest.Mock;
   };
   let audit: { record: jest.Mock };
@@ -131,6 +133,7 @@ describe('BankEventsService', () => {
       // event and `tx` is this same object (same convention as the
       // deposits/withdrawals specs).
       $transaction: jest.fn((fn: (tx: unknown) => unknown) => fn(prisma)),
+      $executeRaw: jest.fn(),
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
     audit = { record: jest.fn().mockResolvedValue(undefined) };
@@ -331,7 +334,7 @@ describe('BankEventsService', () => {
           currency: 'MMK',
           txCode: 'KBZ20260918AB12CD',
           txCodeLast6: 'AB12CD',
-          occurredAt: new Date('2026-09-18T09:00:00.000Z'),
+          occurredAt: bankTime,
           postedAt: new Date('2026-09-18T09:00:05.000Z'),
           counterparty: 'Ko Ko',
           detailStatus: 'ok',
@@ -380,7 +383,7 @@ describe('BankEventsService', () => {
       await service.processBatch({ events: [event()] });
       expect(prisma.bankTransaction.create.mock.calls[0][0].data).toMatchObject(
         {
-          postedAt: new Date('2026-09-18T09:00:00.000Z'),
+          postedAt: bankTime,
           counterparty: null,
           detailStatus: null,
         },
@@ -489,7 +492,7 @@ describe('BankEventsService', () => {
         amount: new Prisma.Decimal(50000),
         receivingAmount: new Prisma.Decimal(50000),
         receivingTransactionCode: 'AB12CD',
-        receivingTransactionAt: new Date('2026-09-18T09:00:00.000Z'),
+        receivingTransactionAt: bankTime,
         receivingScreenshotKey: screenshotKey,
         bankTransaction: { id: 'tx-1', deviceSerial: 'PIXEL10' },
       };

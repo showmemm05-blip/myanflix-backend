@@ -1,4 +1,9 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { lockAccountStatus } from '../users/account-status-lock';
+import {
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { Role, TransactionType } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { runWalletRequest } from '../wallet/wallet-request';
@@ -118,6 +123,7 @@ export class SubscriptionsService {
     planId: string,
     idempotencyKey?: string,
     requestUserId?: string,
+    expectedExpiryMs?: number,
   ) {
     return runWalletRequest(
       this.prisma,
@@ -125,15 +131,18 @@ export class SubscriptionsService {
       'subscription',
       { idempotencyKey, requestUserId },
       [planId],
-      async () => {
-        const plan = await this.prisma.subscriptionPlan.findUnique({
+      () => Promise.resolve(),
+      async (tx) => {
+        if ((await lockAccountStatus(tx, userId)) !== 'ACTIVE')
+          throw new ConflictException('This account is no longer active.');
+        // Serialize deactivation / price edits with taking the plan snapshot.
+        await tx.$queryRaw`SELECT id FROM subscription_plans WHERE id = ${planId} FOR SHARE`;
+        const plan = await tx.subscriptionPlan.findUnique({
           where: { id: planId },
         });
         if (!plan || !plan.isActive)
           throw new NotFoundException('Subscription plan not found');
-        return plan;
-      },
-      async (tx, plan) => {
+
         // The wallet as it stands after the debit. Nothing below touches the
         // wallet again, and this transaction holds its row lock from the
         // debit until commit, so this balance is the final one (bam-11: it
@@ -149,6 +158,16 @@ export class SubscriptionsService {
           where: { userId, expiresAt: { gt: now } },
           orderBy: { expiresAt: 'desc' },
         });
+        // Different devices generate independent UUIDs. Once the wallet row is
+        // locked, only one request can extend the period the user reviewed.
+        if (
+          expectedExpiryMs !== undefined &&
+          (current?.expiresAt.getTime() ?? 0) !== expectedExpiryMs
+        ) {
+          throw new ConflictException(
+            'Your subscription changed. Review it before renewing.',
+          );
+        }
         const base = current ? current.expiresAt : now;
         const expiresAt = new Date(
           base.getTime() + plan.durationDays * 24 * 60 * 60 * 1000,

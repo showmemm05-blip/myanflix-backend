@@ -106,6 +106,7 @@ describe('DepositsService', () => {
     paymentAccount: { findUnique: jest.Mock };
     bankTransaction: Record<string, jest.Mock>;
     $transaction: jest.Mock;
+    $executeRaw: jest.Mock;
     $queryRaw: jest.Mock;
   };
   let minio: { deleteObject: jest.Mock; getObjectStream: jest.Mock };
@@ -170,6 +171,7 @@ describe('DepositsService', () => {
           ? (arg as (tx: unknown) => unknown)(prisma)
           : Promise.all(arg as Promise<unknown>[]),
       ),
+      $executeRaw: jest.fn(),
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
     // create()/approve()/createManual() run the reference-twin (Q4) and
@@ -2436,6 +2438,7 @@ describe('DepositsService — bank verification', () => {
     paymentAccount: { findUnique: jest.Mock };
     bankTransaction: Record<string, jest.Mock>;
     $transaction: jest.Mock;
+    $executeRaw: jest.Mock;
     $queryRaw: jest.Mock;
   };
   let gateway: Record<string, jest.Mock>;
@@ -2498,6 +2501,7 @@ describe('DepositsService — bank verification', () => {
           ? (arg as (tx: unknown) => unknown)(prisma)
           : Promise.all(arg as Promise<unknown>[]),
       ),
+      $executeRaw: jest.fn(),
       $queryRaw: jest.fn().mockResolvedValue([]),
     };
     gateway = {
@@ -3070,6 +3074,8 @@ describe('DepositsService — bank verification', () => {
         },
       ]);
 
+      // The credit guard queries APPROVED rows only. The twin above was rejected.
+      prisma.deposit.findMany.mockResolvedValueOnce([]);
       const result = await service.approve('deposit-1', admin);
 
       expect(audit.record).toHaveBeenCalledWith(

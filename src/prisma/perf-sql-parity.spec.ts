@@ -112,6 +112,11 @@ describeDb('SQL parity on a real database (perf 2026-10-07)', () => {
       status: next() < 0.9 ? ('COMPLETED' as const) : ('PENDING' as const),
       createdAt: new Date(now - Math.floor(next() * 400 * DAY)),
     }));
+    // transactions_amount_check only permits zero on a subscription.
+    for (const row of transactions) {
+      if (row.amount.isZero() && row.type !== TransactionType.SUBSCRIPTION)
+        row.amount = new Prisma.Decimal(0.25);
+    }
     await prisma.transaction.createMany({ data: transactions });
 
     const terms = [

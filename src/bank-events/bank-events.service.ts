@@ -1,3 +1,5 @@
+import { isUniqueViolation } from '../auth/unique-violation.util';
+import { lockDepositReference } from './deposit-reference-lock';
 import {
   BadRequestException,
   ConflictException,
@@ -17,6 +19,7 @@ import { MinioService } from '../common/storage/minio.service';
 import { StorageService } from '../common/storage/storage.service';
 import { PaymentAccountEvents } from '../payment-accounts/payment-account-events';
 import {
+  BankIdentityConflict,
   pushBankTransactionChange,
   storeTransaction,
   type StoreBankEventInput,
@@ -236,6 +239,22 @@ export class BankEventsService implements OnModuleInit, OnModuleDestroy {
       }
       return processed.result;
     } catch (error) {
+      if (error instanceof BankIdentityConflict)
+        return rejected('BANK_EVENT_KEY_CONFLICT');
+      if (isUniqueViolation(error) && dto.txCode.length > 6) {
+        // Only reject a duplicate *bank* identity. Unrelated link conflicts
+        // remain retryable and cannot attach an image to the wrong event.
+        const prior = await this.prisma.bankTransaction.findFirst({
+          where: {
+            paymentAccountId: dto.paymentAccountId,
+            direction: dto.direction === 'received' ? 'RECEIVED' : 'SENT',
+            txCode: { equals: dto.txCode, mode: 'insensitive' },
+            idempotencyKey: { not: dto.idempotencyKey },
+          },
+          select: { id: true },
+        });
+        if (prior) return rejected('DUPLICATE_BANK_TRANSACTION');
+      }
       // The whole per-event transaction rolled back (store, claim and link
       // together), so nothing half-written survives; answer `error` so the
       // phone-monitor retries on its backoff. Every event is idempotent —
@@ -266,6 +285,9 @@ export class BankEventsService implements OnModuleInit, OnModuleDestroy {
     tx: Prisma.TransactionClient,
     input: StoreBankEventInput,
   ): Promise<ProcessedEvent> {
+    if (input.direction === 'received')
+      await lockDepositReference(tx, input.txCodeLast6);
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('bank-event'), hashtext(${input.idempotencyKey}))`;
     const { row, created, senderAccountAdded } = await storeTransaction(
       tx,
       this.audit,

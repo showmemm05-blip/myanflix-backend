@@ -1,3 +1,4 @@
+import { withUploadClaim } from './upload-claim';
 import {
   BadGatewayException,
   BadRequestException,
@@ -263,94 +264,98 @@ export class UploadsService {
       dto.relativePath ?? dto.filename,
     );
 
-    // relativePath is part of the match — without this, two different files
-    // in an externally-transcoded bundle sharing a bare filename (every
-    // rendition's playlist is named "index.m3u8") would collide and resume
-    // against the wrong session. `relativePath ?? null` keeps the classic
-    // single-file flow's existing behavior exactly as it was: those
-    // sessions only ever match other relativePath-less requests.
-    const existing = await this.prisma.uploadSession.findFirst({
-      where: {
-        movieId: dto.movieId,
-        filename: dto.filename,
-        fileSize: BigInt(dto.filesize),
-        relativePath: dto.relativePath ?? null,
-        status: UploadStatus.IN_PROGRESS,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('upload-init'), hashtext(${dto.movieId}))`;
+      // relativePath is part of the match — without this, two different files
+      // in an externally-transcoded bundle sharing a bare filename (every
+      // rendition's playlist is named "index.m3u8") would collide and resume
+      // against the wrong session. `relativePath ?? null` keeps the classic
+      // single-file flow's existing behavior exactly as it was: those
+      // sessions only ever match other relativePath-less requests.
+      const existing = await tx.uploadSession.findFirst({
+        where: {
+          movieId: dto.movieId,
+          filename: dto.filename,
+          fileSize: BigInt(dto.filesize),
+          relativePath: dto.relativePath ?? null,
+          status: UploadStatus.IN_PROGRESS,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
 
-    if (existing) {
-      return {
-        uploadId: existing.id,
-        chunkSize: existing.chunkSize,
-        totalChunks: existing.totalChunks,
-        uploadedChunks: await this.listUploadedChunks(existing.id),
-      };
-    }
+      if (existing) {
+        return {
+          uploadId: existing.id,
+          chunkSize: existing.chunkSize,
+          totalChunks: existing.totalChunks,
+          uploadedChunks: await this.listUploadedChunks(existing.id),
+        };
+      }
 
-    // One login opening sessions by the hundred is the only way to get past
-    // the per-write disk checks' intent (each session would still be
-    // refused chunk by chunk, but the rows and folders pile up) — a movie
-    // never legitimately has more than a few open at once (M-23).
-    await this.assertOpenSessionCapNotReached(dto.movieId);
+      // One login opening sessions by the hundred is the only way to get past
+      // the per-write disk checks' intent (each session would still be
+      // refused chunk by chunk, but the rows and folders pile up) — a movie
+      // never legitimately has more than a few open at once (M-23).
+      await this.assertOpenSessionCapNotReached(dto.movieId, tx);
 
-    // The chunks and the merged file both land on THIS host's disk (the one
-    // Postgres shares) and are on it TOGETHER at the merge (the chunks are
-    // only deleted afterwards), so the session's peak is twice the file. A
-    // session the disk could not hold at that peak is refused before its
-    // first chunk rather than failing with ENOSPC halfway (M-23). This is
-    // the room at THIS moment; saveChunk and the merge check again, so
-    // sessions opened side by side cannot overdraw it between them.
-    await this.assertScratchDiskHasRoom(2 * dto.filesize);
+      // The chunks and the merged file both land on THIS host's disk (the one
+      // Postgres shares) and are on it TOGETHER at the merge (the chunks are
+      // only deleted afterwards), so the session's peak is twice the file. A
+      // session the disk could not hold at that peak is refused before its
+      // first chunk rather than failing with ENOSPC halfway (M-23). This is
+      // the room at THIS moment; saveChunk and the merge check again, so
+      // sessions opened side by side cannot overdraw it between them.
+      await this.assertScratchDiskHasRoom(2 * dto.filesize);
 
-    const totalChunks = Math.ceil(dto.filesize / DEFAULT_CHUNK_SIZE);
+      const totalChunks = Math.ceil(dto.filesize / DEFAULT_CHUNK_SIZE);
 
-    const session = await this.prisma.uploadSession.create({
-      data: {
-        movieId: dto.movieId,
-        filename: dto.filename,
-        fileSize: BigInt(dto.filesize),
-        chunkSize: DEFAULT_CHUNK_SIZE,
-        totalChunks,
-        relativePath: dto.relativePath,
-        tempDir: '', // filled in below once we know the id
-      },
-    });
-
-    const tempDir = this.storageService.uploadSessionDir(session.id);
-    await this.storageService.ensureDir(tempDir);
-    await this.prisma.uploadSession.update({
-      where: { id: session.id },
-      data: { tempDir },
-    });
-
-    // A bundle file lands on the title's live keys with no further staff
-    // step until finalize, so the session itself is the act worth a row —
-    // one per file, never per chunk (M-22). The classic flow's row is
-    // movie.upload at complete, where its Video row is born.
-    if (dto.relativePath) {
-      await this.audit.record({
-        action: 'movie.upload_chunked',
-        actor,
-        target: { type: 'movie', id: dto.movieId, label: movie.title },
-        metadata: {
-          uploadId: session.id,
-          relativePath: dto.relativePath,
-          key: this.bundleKey(dto.movieId, dto.relativePath),
-          fileSize: dto.filesize,
+      const session = await tx.uploadSession.create({
+        data: {
+          movieId: dto.movieId,
+          filename: dto.filename,
+          fileSize: BigInt(dto.filesize),
+          chunkSize: DEFAULT_CHUNK_SIZE,
           totalChunks,
-          ...(movie.seriesId ? { seriesId: movie.seriesId } : {}),
+          relativePath: dto.relativePath,
+          tempDir: '', // filled in below once we know the id
         },
       });
-    }
 
-    return {
-      uploadId: session.id,
-      chunkSize: DEFAULT_CHUNK_SIZE,
-      totalChunks,
-      uploadedChunks: [] as number[],
-    };
+      const tempDir = this.storageService.uploadSessionDir(session.id);
+      await this.storageService.ensureDir(tempDir);
+      await tx.uploadSession.update({
+        where: { id: session.id },
+        data: { tempDir },
+      });
+
+      // A bundle file lands on the title's live keys with no further staff
+      // step until finalize, so the session itself is the act worth a row —
+      // one per file, never per chunk (M-22). The classic flow's row is
+      // movie.upload at complete, where its Video row is born.
+      if (dto.relativePath) {
+        await this.audit.record({
+          tx,
+          action: 'movie.upload_chunked',
+          actor,
+          target: { type: 'movie', id: dto.movieId, label: movie.title },
+          metadata: {
+            uploadId: session.id,
+            relativePath: dto.relativePath,
+            key: this.bundleKey(dto.movieId, dto.relativePath),
+            fileSize: dto.filesize,
+            totalChunks,
+            ...(movie.seriesId ? { seriesId: movie.seriesId } : {}),
+          },
+        });
+      }
+
+      return {
+        uploadId: session.id,
+        chunkSize: DEFAULT_CHUNK_SIZE,
+        totalChunks,
+        uploadedChunks: [] as number[],
+      };
+    });
   }
 
   async saveChunk(
@@ -444,9 +449,12 @@ export class UploadsService {
    * window count: an older IN_PROGRESS row is one whose chunks the cleanup
    * sweep has (or will have) removed, and it never resumes.
    */
-  private async assertOpenSessionCapNotReached(movieId: string): Promise<void> {
+  private async assertOpenSessionCapNotReached(
+    movieId: string,
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
     const cap = maxOpenSessionsPerMovie();
-    const open = await this.prisma.uploadSession.count({
+    const open = await tx.uploadSession.count({
       where: {
         movieId,
         status: UploadStatus.IN_PROGRESS,
@@ -505,7 +513,9 @@ export class UploadsService {
     const inFlight = this.completingUploads.get(uploadId);
     if (inFlight) return inFlight;
 
-    const promise = this.runCompleteUpload(uploadId, actor).finally(() => {
+    const promise = withUploadClaim(this.prisma, `chunk:${uploadId}`, () =>
+      this.runCompleteUpload(uploadId, actor),
+    ).finally(() => {
       this.completingUploads.delete(uploadId);
     });
     this.completingUploads.set(uploadId, promise);
@@ -738,11 +748,11 @@ export class UploadsService {
     const inFlight = this.finalizingMovies.get(movieId);
     if (inFlight) return inFlight;
 
-    const promise = this.runFinalizeExternalUpload(movieId, dto, actor).finally(
-      () => {
-        this.finalizingMovies.delete(movieId);
-      },
-    );
+    const promise = withUploadClaim(this.prisma, `movie:${movieId}`, () =>
+      this.runFinalizeExternalUpload(movieId, dto, actor),
+    ).finally(() => {
+      this.finalizingMovies.delete(movieId);
+    });
     this.finalizingMovies.set(movieId, promise);
     return promise;
   }
@@ -774,7 +784,11 @@ export class UploadsService {
 
     const { originalPath, renditions, subtitlePaths, errors } =
       this.parseBundleStructure(dto.relativePaths);
-    if (!movie.seriesId && renditions.length > 0 && !renditions.some(isFreeMovieRendition)) {
+    if (
+      !movie.seriesId &&
+      renditions.length > 0 &&
+      !renditions.some(isFreeMovieRendition)
+    ) {
       errors.push(MOVIE_FREE_RENDITION_REQUIRED);
     }
     if (errors.length > 0) {
@@ -784,7 +798,9 @@ export class UploadsService {
       );
     }
 
-    const originalKey = originalPath ? this.bundleKey(movieId, originalPath) : null;
+    const originalKey = originalPath
+      ? this.bundleKey(movieId, originalPath)
+      : null;
     const masterKey = this.storageService.hlsMasterKey(movieId);
     const requiredKeys = [
       ...(originalKey ? [originalKey] : []),
@@ -822,7 +838,8 @@ export class UploadsService {
     // (the EXTINF sum of the first variant) — a few KB from MinIO, no ffmpeg.
     // Fail-soft by construction: recover never throws, and null simply
     // leaves Video.duration unknown exactly as this flow always did.
-    const hasFreeMaster = await this.minioService.syncFreeMovieMaster(masterKey);
+    const hasFreeMaster =
+      await this.minioService.syncFreeMovieMaster(masterKey);
     if (!movie.seriesId && !hasFreeMaster) {
       await this.markMovieFailed(movie, actor, [MOVIE_FREE_RENDITION_REQUIRED]);
       throw new BadRequestException(MOVIE_FREE_RENDITION_REQUIRED);
@@ -1133,7 +1150,9 @@ export class UploadsService {
     const inFlight = this.replacingMovies.get(movieId);
     if (inFlight) return inFlight;
 
-    const promise = this.runFinalizeReplace(movieId, dto, actor).finally(() => {
+    const promise = withUploadClaim(this.prisma, `movie:${movieId}`, () =>
+      this.runFinalizeReplace(movieId, dto, actor),
+    ).finally(() => {
       this.replacingMovies.delete(movieId);
     });
     this.replacingMovies.set(movieId, promise);
@@ -1159,7 +1178,11 @@ export class UploadsService {
     // 1. Structure. A rejected bundle costs nothing but its staging.
     const { originalPath, renditions, subtitlePaths, errors } =
       this.parseBundleStructure(dto.relativePaths);
-    if (!movie.seriesId && renditions.length > 0 && !renditions.some(isFreeMovieRendition)) {
+    if (
+      !movie.seriesId &&
+      renditions.length > 0 &&
+      !renditions.some(isFreeMovieRendition)
+    ) {
       errors.push(MOVIE_FREE_RENDITION_REQUIRED);
     }
     if (errors.length > 0) {
@@ -1286,7 +1309,8 @@ export class UploadsService {
         await runPool(phase, REPLACE_COPY_CONCURRENCY, copyOne);
       }
       await copyOne(MASTER_RELATIVE_PATH);
-      const hasFreeMaster = await this.minioService.syncFreeMovieMaster(masterKey);
+      const hasFreeMaster =
+        await this.minioService.syncFreeMovieMaster(masterKey);
       if (!movie.seriesId && !hasFreeMaster) {
         throw new BadRequestException(MOVIE_FREE_RENDITION_REQUIRED);
       }
@@ -1351,7 +1375,9 @@ export class UploadsService {
     // playlistPath point into the versioned package — this row is the only
     // record of which package is live (playback, diagnosis and the subtitle
     // publisher all read the paths from here, never rebuild them).
-    const originalKey = originalPath ? this.bundleKey(movieId, originalPath) : null;
+    const originalKey = originalPath
+      ? this.bundleKey(movieId, originalPath)
+      : null;
     const videoData = {
       status: VideoStatus.READY,
       originalFilename: originalPath ? basename(originalPath) : null,

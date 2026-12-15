@@ -446,8 +446,13 @@ export class PaymentAccountsService {
     try {
       await this.prisma.paymentAccount.delete({ where: { id } });
     } catch (error) {
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
-        throw new ConflictException('This account has payment or payout records. Deactivate it instead.');
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2003'
+      ) {
+        throw new ConflictException(
+          'This account has payment or payout records. Deactivate it instead.',
+        );
       }
       throw error;
     }
@@ -472,7 +477,7 @@ export class PaymentAccountsService {
     dto: CreateManualPaymentAccountTransactionDto,
     actor: AuthenticatedUser,
   ) {
-    const { account, entry } =
+    const { account, entry, replayed } =
       await this.paymentAccountLedgerService.recordManualEntry(
         accountId,
         dto,
@@ -480,9 +485,10 @@ export class PaymentAccountsService {
       );
     // recordManualEntry owns and has already committed its own transaction
     // by the time we're back here, so it's safe to notify now.
-    this.realtimeGateway.notifyAdminsPaymentAccountUpdated({
-      paymentAccountId: accountId,
-    });
+    if (!replayed)
+      this.realtimeGateway.notifyAdminsPaymentAccountUpdated({
+        paymentAccountId: accountId,
+      });
     return {
       account: this.toAdminResponse({
         ...account,

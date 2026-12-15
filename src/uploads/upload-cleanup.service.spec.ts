@@ -22,7 +22,12 @@ const HOURS = 60 * 60 * 1000;
 describe('UploadCleanupService', () => {
   let service: UploadCleanupService;
   let prisma: {
-    multipartUploadSession: { findMany: jest.Mock; update: jest.Mock };
+    uploadOperationClaim: { createMany: jest.Mock; deleteMany: jest.Mock };
+    multipartUploadSession: {
+      findFirst: jest.Mock;
+      findMany: jest.Mock;
+      update: jest.Mock;
+    };
     uploadSession: { findMany: jest.Mock };
     video: { findMany: jest.Mock };
   };
@@ -38,7 +43,12 @@ describe('UploadCleanupService', () => {
     jest.clearAllMocks();
 
     prisma = {
+      uploadOperationClaim: {
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
       multipartUploadSession: {
+        findFirst: jest.fn().mockResolvedValue({ id: 'stale' }),
         findMany: jest.fn().mockResolvedValue([]),
         update: jest.fn(),
       },

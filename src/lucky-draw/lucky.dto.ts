@@ -20,6 +20,8 @@ import {
 } from '../lottery/dto/lottery-dream.dto';
 
 export class CreateCampaignDto {
+  /** One UUID per admin draft, reused after a lost response. */
+  @IsUUID('4') id: string;
   @Transform(({ value }) => trimmedOrNull(value))
   @IsString()
   @Length(1, 120)

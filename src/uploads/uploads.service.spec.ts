@@ -101,10 +101,12 @@ function fakeMergeStreams() {
 describe('UploadsService', () => {
   let service: UploadsService;
   let prisma: {
+    uploadOperationClaim: { createMany: jest.Mock; deleteMany: jest.Mock };
     movie: { findUnique: jest.Mock; update: jest.Mock; updateMany: jest.Mock };
     video: { update: jest.Mock; create: jest.Mock };
     subtitle: { findMany: jest.Mock; deleteMany: jest.Mock };
     $transaction: jest.Mock;
+    $executeRaw: jest.Mock;
     uploadSession: {
       findFirst: jest.Mock;
       findUnique: jest.Mock;
@@ -174,6 +176,10 @@ describe('UploadsService', () => {
     statfsMock.mockResolvedValue({ bavail: 268_435_456n, bsize: 4096n });
 
     prisma = {
+      uploadOperationClaim: {
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
       movie: {
         findUnique: jest.fn(),
         update: jest.fn(),
@@ -192,6 +198,7 @@ describe('UploadsService', () => {
       // The interactive transaction of the replace swap runs its callback
       // against the same mocks, so the spec sees every write it makes.
       $transaction: jest.fn(),
+      $executeRaw: jest.fn(),
       uploadSession: {
         findFirst: jest.fn(),
         findUnique: jest.fn(),
@@ -710,6 +717,7 @@ describe('UploadsService', () => {
         expect(audit.record).toHaveBeenCalledTimes(1);
         expect(audit.record).toHaveBeenCalledWith({
           action: 'movie.upload_chunked',
+          tx: prisma,
           actor: ACTOR,
           target: { type: 'movie', id: 'movie-1', label: 'Big Film' },
           metadata: {
@@ -1218,7 +1226,9 @@ describe('UploadsService', () => {
           { relativePaths: ['hls/master.m3u8', 'hls/1080p/index.m3u8'] },
           ACTOR,
         ),
-      ).rejects.toThrow('A movie bundle must include a playable 480p or lower rendition');
+      ).rejects.toThrow(
+        'A movie bundle must include a playable 480p or lower rendition',
+      );
       expect(videosService.create).not.toHaveBeenCalled();
     });
 
@@ -1245,10 +1255,12 @@ describe('UploadsService', () => {
       expect(minioService.objectExists).not.toHaveBeenCalledWith(
         'videos/movie-1/original.mp4',
       );
-      expect(subtitlesService.createFromExistingKey.mock.calls.map(([input]) => [
-        input.language,
-        input.objectKey,
-      ])).toEqual([
+      expect(
+        subtitlesService.createFromExistingKey.mock.calls.map(([input]) => [
+          input.language,
+          input.objectKey,
+        ]),
+      ).toEqual([
         ['en', 'videos/movie-1/subtitles/English.srt'],
         ['my', 'videos/movie-1/subtitles/burmese.srt'],
       ]);
@@ -1367,10 +1379,12 @@ describe('UploadsService', () => {
           ACTOR,
         );
 
-        expect(minioService.syncFreeMovieMaster).toHaveBeenCalledWith('videos/movie-1/hls/master.m3u8');
-        expect(minioService.syncFreeMovieMaster.mock.invocationCallOrder[0]).toBeLessThan(
-          videosService.markReady.mock.invocationCallOrder[0],
+        expect(minioService.syncFreeMovieMaster).toHaveBeenCalledWith(
+          'videos/movie-1/hls/master.m3u8',
         );
+        expect(
+          minioService.syncFreeMovieMaster.mock.invocationCallOrder[0],
+        ).toBeLessThan(videosService.markReady.mock.invocationCallOrder[0]);
         expect(videosService.create).toHaveBeenCalledWith({
           movieId: 'movie-1',
           originalFilename: 'original.mp4',
@@ -2727,17 +2741,21 @@ describe('UploadsService', () => {
         });
 
         it('replaces an archived video with an HLS-only bundle', async () => {
-          const relativePaths = replacePaths.filter((path) => path !== 'original.mkv');
+          const relativePaths = replacePaths.filter(
+            (path) => path !== 'original.mkv',
+          );
           stageFiles(relativePaths);
 
           await expect(
             service.finalizeReplace('movie-1', { relativePaths }, ACTOR),
           ).resolves.toMatchObject({ status: VideoStatus.READY });
 
-          expect(minioService.syncFreeMovieMaster).toHaveBeenCalledWith(NEW_MASTER);
-          expect(minioService.syncFreeMovieMaster.mock.invocationCallOrder[0]).toBeLessThan(
-            prisma.video.update.mock.invocationCallOrder[0],
+          expect(minioService.syncFreeMovieMaster).toHaveBeenCalledWith(
+            NEW_MASTER,
           );
+          expect(
+            minioService.syncFreeMovieMaster.mock.invocationCallOrder[0],
+          ).toBeLessThan(prisma.video.update.mock.invocationCallOrder[0]);
           expect(prisma.video.update).toHaveBeenCalledWith(
             expect.objectContaining({
               data: expect.objectContaining({

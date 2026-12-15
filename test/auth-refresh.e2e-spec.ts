@@ -5,6 +5,12 @@ import { ConfigService } from '@nestjs/config';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { randomInt } from 'node:crypto';
+import type { NextFunction, Request, Response } from 'express';
+import {
+  CLIENT_PLATFORM_HEADER,
+  requestHostContext,
+  resolveClientPlatform,
+} from '../src/common/storage/request-host.context';
 import { AppModule } from '../src/app.module';
 import { AuthService, type AuthTokens } from '../src/auth/auth.service';
 import { PrismaService } from '../src/prisma/prisma.service';
@@ -69,6 +75,19 @@ describe('Auth refresh rotation (e2e)', () => {
     // ValidationPipe/AllExceptionsFilter/ResponseInterceptor are registered
     // globally by AppModule (APP_PIPE/APP_FILTER/APP_INTERCEPTOR) — do not
     // re-register them here.
+    // main.ts installs request context outside AppModule.
+    app.use((req: Request, _res: Response, next: NextFunction) =>
+      requestHostContext.run(
+        {
+          hostname: req.hostname,
+          platform: resolveClientPlatform(
+            req.headers[CLIENT_PLATFORM_HEADER],
+            req.headers['user-agent'],
+          ),
+        },
+        next,
+      ),
+    );
     app.setGlobalPrefix('api');
     await app.init();
     // Listen on an ephemeral port before any request is made. supertest only
@@ -90,6 +109,7 @@ describe('Auth refresh rotation (e2e)', () => {
     await giveCode(refreshPhone, '100000');
     const registered = await request(app.getHttpServer())
       .post('/api/auth/otp/verify')
+      .set('X-Client-Platform', 'MOBILE')
       .send({
         phone: refreshPhone,
         code: '100000',
@@ -171,64 +191,93 @@ describe('Auth refresh rotation (e2e)', () => {
     refreshToken = readData(res).refreshToken;
   });
 
-  it('a completed second sign-in replaces both tokens on the first device', async () => {
-    const first = readData(await postRefresh(refreshToken).expect(200));
-    const profile = (access: string) =>
-      request(app.getHttpServer())
-        .get('/api/users/me')
-        .set('Authorization', 'Bearer ' + access);
+  const profile = (access: string) =>
+    request(app.getHttpServer())
+      .get('/api/users/me')
+      .set('Authorization', 'Bearer ' + access);
+
+  async function stage(platform: 'WEB' | 'MOBILE', code: string) {
     const step = await request(app.getHttpServer())
       .post('/api/auth/phone/verify-password')
       .send({ phone: refreshPhone, password: 'qa-refresh-password' })
       .expect(200);
-    await profile(first.accessToken).expect(200);
-    await giveCode(refreshPhone, '200000');
-    const second = await request(app.getHttpServer())
+    await giveCode(refreshPhone, code);
+    const res = await request(app.getHttpServer())
       .post('/api/auth/otp/verify')
+      .set('X-Client-Platform', platform)
       .send({
         phone: refreshPhone,
-        code: '200000',
+        code,
         stepToken: readData<{ stepToken: string }>(step).stepToken,
       })
-      .expect(200);
-    refreshToken = readData(second).refreshToken;
-    await profile(first.accessToken).expect(401);
-    await postRefresh(first.refreshToken).expect(401);
-    await profile(readData(second).accessToken).expect(200);
-    const live = await prisma.refreshToken.count({
-      where: { userId, revoked: false },
+      .expect(409);
+    expect(res.body).toMatchObject({
+      code: 'SESSION_SWITCH_REQUIRED',
+      success: false,
     });
-    expect(live).toBe(1);
+    expect(res.body.data).toBeUndefined();
+    expect(res.body.accessToken).toBeUndefined();
+    expect(res.body.refreshToken).toBeUndefined();
+    return res.body as { switchToken: string; currentPlatform: string };
+  }
+
+  const confirm = (switchToken: string, platform = 'WEB') =>
+    request(app.getHttpServer())
+      .post('/api/auth/session-switch/confirm')
+      .set('X-Client-Platform', platform)
+      .send({ switchToken });
+
+  it('keeps mobile signed in on cancel and refuses replay, wrong target and expiry', async () => {
+    const first = readData(await postRefresh(refreshToken).expect(200));
+    refreshToken = first.refreshToken;
+    const attempt = await stage('WEB', '200000');
+    expect(attempt.currentPlatform).toBe('MOBILE');
+    await profile(first.accessToken).expect(200);
+    await confirm(attempt.switchToken, 'MOBILE').expect(409);
+    await request(app.getHttpServer())
+      .post('/api/auth/session-switch/cancel')
+      .send({ switchToken: attempt.switchToken })
+      .expect(200);
+    await confirm(attempt.switchToken).expect(409);
+    const expired = await stage('WEB', '200001');
+    await prisma.sessionSwitch.updateMany({
+      where: { userId },
+      data: { expiresAt: new Date(0) },
+    });
+    await confirm(expired.switchToken).expect(409);
+    await profile(first.accessToken).expect(200);
   });
 
-  it('concurrent sign-ins leave a single usable customer session', async () => {
-    const account = await prisma.user.findUniqueOrThrow({
-      where: { id: userId },
-    });
-    const auth = app.get(AuthService);
-    const pairs = await Promise.all(
-      Array.from({ length: 4 }, () => auth.completeSignIn(account)),
+  it('a confirmed website switch revokes the phone only after consent, even across refresh', async () => {
+    const attempt = await stage('WEB', '200002');
+    const first = readData(await postRefresh(refreshToken).expect(200));
+    await profile(first.accessToken).expect(200);
+    const second = readData(await confirm(attempt.switchToken).expect(200));
+    await confirm(attempt.switchToken).expect(409);
+    refreshToken = second.refreshToken;
+    await profile(first.accessToken).expect(401);
+    await postRefresh(first.refreshToken).expect(401);
+    await profile(second.accessToken).expect(200);
+  });
+
+  it('website to mobile: only one confirmation can replace the reviewed session', async () => {
+    const a = await stage('MOBILE', '200003');
+    const b = await stage('MOBILE', '200004');
+    expect(a.currentPlatform).toBe('WEB');
+    const replies = await Promise.all(
+      [a, a, b, b].map(({ switchToken }) => confirm(switchToken, 'MOBILE')),
     );
-    const profiles = await Promise.all(
-      pairs.map(({ accessToken }) =>
-        request(app.getHttpServer())
-          .get('/api/users/me')
-          .set('Authorization', 'Bearer ' + accessToken),
-      ),
-    );
-    expect(profiles.map((response) => response.status).sort()).toEqual([
-      200, 401, 401, 401,
-    ]);
-    const winner = profiles.findIndex((response) => response.status === 200);
-    const rotated = await postRefresh(pairs[winner].refreshToken).expect(200);
-    refreshToken = readData(rotated).refreshToken;
-    await request(app.getHttpServer())
-      .get('/api/users/me')
-      .set('Authorization', 'Bearer ' + readData(rotated).accessToken)
-      .expect(200);
+    expect(replies.map((r) => r.status).sort()).toEqual([200, 409, 409, 409]);
+    const winner = readData(replies.find((r) => r.status === 200)!);
+    await postRefresh(refreshToken).expect(401);
+    await profile(winner.accessToken).expect(200);
+    refreshToken = winner.refreshToken;
     await expect(
       prisma.refreshToken.count({ where: { userId, revoked: false } }),
     ).resolves.toBe(1);
+    await expect(
+      prisma.sessionSwitch.count({ where: { userId } }),
+    ).resolves.toBe(0);
   });
 
   it('logout then refresh: 401', async () => {
@@ -242,6 +291,35 @@ describe('Auth refresh rotation (e2e)', () => {
       where: { userId, revoked: false },
     });
     expect(live).toBe(0);
+  });
+
+  it('simultaneous verified sign-ins after logout create one session and ask the other device first', async () => {
+    const auth = app.get(AuthService);
+    const account = await prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+    });
+    const attempts = await Promise.allSettled(
+      (['WEB', 'MOBILE'] as const).map((platform) =>
+        requestHostContext.run({ hostname: 'localhost', platform }, () =>
+          auth.completeSignIn(account),
+        ),
+      ),
+    );
+    expect(
+      attempts.filter((attempt) => attempt.status === 'fulfilled'),
+    ).toHaveLength(1);
+    const pending = attempts.find((attempt) => attempt.status === 'rejected');
+    expect(pending).toMatchObject({
+      reason: { code: 'SESSION_SWITCH_REQUIRED' },
+    });
+    const winner = attempts.find((attempt) => attempt.status === 'fulfilled')!;
+    await profile(winner.value.accessToken).expect(200);
+    await expect(
+      prisma.refreshToken.count({ where: { userId, revoked: false } }),
+    ).resolves.toBe(1);
+    await expect(
+      prisma.sessionSwitch.count({ where: { userId } }),
+    ).resolves.toBe(1);
   });
 
   it('parallel OTP verifies with one code: exactly one 200', async () => {

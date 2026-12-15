@@ -121,7 +121,17 @@ describe('wallet request idempotency on PostgreSQL', () => {
       ),
     );
     expect(new Set(responses.map((s) => s.id)).size).toBe(1);
-    const renewal = await subscriptions.subscribe(userId, planId, randomUUID());
+    const expires = new Date(responses[0].expiresAt).getTime();
+    await expect(
+      subscriptions.subscribe(userId, planId, randomUUID(), userId, 0),
+    ).rejects.toMatchObject({ status: 409 });
+    const renewal = await subscriptions.subscribe(
+      userId,
+      planId,
+      randomUUID(),
+      userId,
+      expires,
+    );
     expect(renewal.id).not.toBe(responses[0].id);
     expect(
       new Date(renewal.expiresAt).getTime() -
@@ -141,5 +151,45 @@ describe('wallet request idempotency on PostgreSQL', () => {
         await db.wallet.findUniqueOrThrow({ where: { userId } })
       ).balance.toNumber(),
     ).toBe(0);
+  });
+
+  it('only one of two devices can buy against the same reviewed subscription period', async () => {
+    const who = randomUUID();
+    await db.user.create({
+      data: {
+        id: who,
+        username: 'renew_' + who,
+        password: 'test-only',
+        wallet: { create: { balance: 1000 } },
+      },
+    });
+    try {
+      await db.subscriptionPlan.update({
+        where: { id: planId },
+        data: { isActive: true },
+      });
+      const attempts = await Promise.allSettled(
+        Array.from({ length: 6 }, () =>
+          subscriptions.subscribe(who, planId, randomUUID(), who, 0),
+        ),
+      );
+      expect(attempts.filter((a) => a.status === 'fulfilled')).toHaveLength(1);
+      for (const a of attempts)
+        if (a.status === 'rejected')
+          expect(a.reason).toMatchObject({ status: 409 });
+      expect(await db.userSubscription.count({ where: { userId: who } })).toBe(
+        1,
+      );
+      expect(
+        (
+          await db.wallet.findUniqueOrThrow({ where: { userId: who } })
+        ).balance.toNumber(),
+      ).toBe(950);
+    } finally {
+      await db.userSubscription.deleteMany({ where: { userId: who } });
+      await db.transaction.deleteMany({ where: { userId: who } });
+      await db.wallet.deleteMany({ where: { userId: who } });
+      await db.user.delete({ where: { id: who } });
+    }
   });
 });

@@ -257,7 +257,7 @@ describe('Realtime WebSocket (e2e)', () => {
       await request(app.getHttpServer())
         .post(`/api/payment-accounts/${paymentAccountId}/transactions`)
         .set('Authorization', `Bearer ${superAdminToken}`)
-        .send({ type: 'MANUAL_CREDIT', amount: 2500 })
+        .send({ type: 'MANUAL_CREDIT', amount: 2500, idempotencyKey: randomUUID() })
         .expect(201);
 
       const event = await eventPromise;

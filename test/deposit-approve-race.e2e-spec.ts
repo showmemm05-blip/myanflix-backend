@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { AuditService } from '../src/audit/audit.service';
+import { PaymentAccountLedgerService } from '../src/payment-accounts/payment-account-ledger.service';
 import { BankEventsService } from '../src/bank-events/bank-events.service';
 import { DEPOSIT_CHANGED_DURING_APPROVAL_MESSAGE } from '../src/deposits/deposits.service';
 import {
@@ -316,5 +317,155 @@ describe('Deposit approval vs bank match (e2e: DB-003 race)', () => {
       declaredAmount: 9000,
       bankAmount: 1000,
     });
+  });
+
+  it('racing deposit and bank deliveries find one another and reject a second delivery identity', async () => {
+    const reference = '730913';
+    const event = {
+      idempotencyKey: randomUUID().replace(/-/g, '').repeat(2),
+      paymentAccountId,
+      deviceSerial: 'TEST-PHONE',
+      direction: 'received' as const,
+      amount: 5000,
+      currency: 'MMK',
+      txCode: 'KBZ2026' + reference,
+      txCodeLast6: reference,
+      occurredAt: new Date(Date.now() - 10000).toISOString(),
+    };
+    const submit = () =>
+      api()
+        .post('/api/deposits')
+        .set('Authorization', 'Bearer ' + userToken)
+        .send({
+          amount: 5000,
+          paymentMethod: 'KBZ Pay',
+          reference,
+          paymentAccountId,
+        });
+    const [one, two, delivery, replay] = await Promise.all([
+      submit(),
+      submit(),
+      bankEvents.processBatch({ events: [event] }),
+      bankEvents.processBatch({ events: [event] }),
+    ]);
+    expect([one.status, two.status].sort()).toEqual([201, 409]);
+    expect(delivery.results[0].transactionId).toBe(
+      replay.results[0].transactionId,
+    );
+    const row = await prisma.bankTransaction.findUniqueOrThrow({
+      where: { idempotencyKey: event.idempotencyKey },
+    });
+    expect(row.linkedDepositId).toBe(
+      (one.status === 201 ? one : two).body.data.id,
+    );
+    const duplicate = await bankEvents.processBatch({
+      events: [
+        {
+          ...event,
+          idempotencyKey: 'c'.repeat(64),
+          txCode: event.txCode.toLowerCase(),
+        },
+      ],
+    });
+    expect(duplicate.results[0].reason).toBe('DUPLICATE_BANK_TRANSACTION');
+    const changed = await bankEvents.processBatch({
+      events: [{ ...event, amount: 5010 }],
+    });
+    expect(changed.results[0].reason).toBe('BANK_EVENT_KEY_CONFLICT');
+    expect(
+      await prisma.bankTransaction.count({
+        where: { paymentAccountId, txCodeLast6: reference },
+      }),
+    ).toBe(1);
+  });
+
+  it('parallel manual ledger retries increment once and never accept altered input', async () => {
+    const ledger = app.get(PaymentAccountLedgerService);
+    const dto = {
+      idempotencyKey: randomUUID(),
+      type: 'MANUAL_CREDIT' as const,
+      amount: 123,
+    };
+    const actor = {
+      id: adminId,
+      username: 'fixture',
+      role: Role.ADMIN,
+      appRoleId: null,
+    };
+    const read = () =>
+      prisma.paymentAccount.findUniqueOrThrow({
+        where: { id: paymentAccountId },
+      });
+    const before = await read();
+    const responses = await Promise.all(
+      Array.from({ length: 6 }, () =>
+        ledger.recordManualEntry(paymentAccountId, dto, actor),
+      ),
+    );
+    expect(new Set(responses.map((r) => r.entry.id)).size).toBe(1);
+    expect(responses.filter((r) => !r.replayed)).toHaveLength(1);
+    await expect(
+      ledger.recordManualEntry(
+        paymentAccountId,
+        { ...dto, amount: 125 },
+        actor,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+    expect((await read()).balance.minus(before.balance).toNumber()).toBe(123);
+  });
+
+  it('can review two claims for one reference but cannot credit both accounts on the same unverified evidence', async () => {
+    const other = await prisma.user.create({
+      data: {
+        username: 'twin_' + randomUUID(),
+        password: 'unused',
+        wallet: { create: { balance: 0 } },
+      },
+    });
+    const reference = '730917';
+    try {
+      const before = await walletBalance();
+      const deposits = await Promise.all(
+        [userId, other.id].map((owner) =>
+          prisma.deposit.create({
+            data: {
+              userId: owner,
+              declaredPaymentAccountId: paymentAccountId,
+              reference,
+              amount: 2000,
+              paymentMethod: 'KBZPay',
+            },
+          }),
+        ),
+      );
+      const approvals = await Promise.all(
+        deposits.map((row) => approve(row.id)),
+      );
+      expect(approvals.map((r) => r.status).sort()).toEqual([200, 409]);
+      expect(
+        await prisma.deposit.count({
+          where: {
+            declaredPaymentAccountId: paymentAccountId,
+            reference,
+            status: 'APPROVED',
+          },
+        }),
+      ).toBe(1);
+      const second = await prisma.wallet.findUniqueOrThrow({
+        where: { userId: other.id },
+      });
+      expect((await walletBalance()) - before + second.balance.toNumber()).toBe(
+        2000,
+      );
+    } finally {
+      await prisma.paymentAccountTransaction.deleteMany({
+        where: { relatedDeposit: { userId: other.id } },
+      });
+      await prisma.deposit.deleteMany({ where: { userId: other.id } });
+      await prisma.notification.deleteMany({ where: { userId: other.id } });
+      await prisma.transaction.deleteMany({ where: { userId: other.id } });
+      await prisma.wallet.deleteMany({ where: { userId: other.id } });
+      await prisma.user.delete({ where: { id: other.id } });
+    }
   });
 });

@@ -271,14 +271,20 @@ describe('Account security (e2e: H-6, H-8, H-16, H-21)', () => {
     expect(code?.attemptCount).toBe(0);
   });
 
-  it('H-6: password step, then code, opens it', async () => {
+  it('H-6: password and code require confirmation before replacing a session', async () => {
     const step = await api()
       .post('/api/auth/phone/verify-password')
       .send({ phone, password: 'first-password-1' })
       .expect(200);
-    const res = await api()
+    const pending = await api()
       .post('/api/auth/otp/verify')
       .send({ phone, code: '111111', stepToken: step.body.data.stepToken })
+      .expect(409);
+    expect(pending.body.code).toBe('SESSION_SWITCH_REQUIRED');
+    await me(sessions.a.accessToken).expect(200);
+    const res = await api()
+      .post('/api/auth/session-switch/confirm')
+      .send({ switchToken: pending.body.switchToken })
       .expect(200);
     sessions.b = res.body.data;
     await me(sessions.b.accessToken).expect(200);

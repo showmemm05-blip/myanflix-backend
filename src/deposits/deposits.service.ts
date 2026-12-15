@@ -1,3 +1,4 @@
+import { lockDepositReference } from '../bank-events/deposit-reference-lock';
 import {
   BadRequestException,
   ConflictException,
@@ -299,6 +300,7 @@ export class DepositsService {
         if ((await lockAccountStatus(tx, userId)) !== UserStatus.ACTIVE) {
           throw new UnauthorizedException('This account is no longer active');
         }
+        await lockDepositReference(tx, dto.reference);
         const deposit = await tx.deposit.create({
           data: {
             userId,
@@ -750,6 +752,61 @@ export class DepositsService {
     return { items: items.map((d) => this.toResponse(d)), total, page, limit };
   }
 
+  // Last six digits are useful for matching but do not prove ownership.
+  // Allow separate payments with the same suffix only with distinct bank
+  // evidence. Keep both submissions visible for review until then.
+  private async guardDepositCredit(
+    tx: Prisma.TransactionClient,
+    deposit: {
+      id?: string;
+      reference: string;
+      declaredPaymentAccountId?: string | null;
+    },
+    destination: string | null,
+  ) {
+    const { reference } = deposit;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('deposit-credit'), hashtext(${reference}))`;
+    const account = destination ?? deposit.declaredPaymentAccountId ?? null;
+    const previous = await tx.deposit.findMany({
+      where: {
+        reference,
+        status: 'APPROVED',
+        ...(deposit.id && { id: { not: deposit.id } }),
+        ...(account && {
+          OR: [
+            { receivingPaymentAccountId: account },
+            { declaredPaymentAccountId: account },
+            { receivingPaymentAccountId: null, declaredPaymentAccountId: null },
+          ],
+        }),
+      },
+      select: { id: true },
+    });
+    if (previous.length === 0) return;
+    // Every prior credit and the new one must have its own full code on
+    // this destination. Both the link and the bank identity are unique.
+    const evidence =
+      deposit.id && account
+        ? await tx.bankTransaction.findMany({
+            where: {
+              linkedDepositId: {
+                in: [...previous.map((row) => row.id), deposit.id],
+              },
+              paymentAccountId: account,
+              direction: 'RECEIVED',
+            },
+            select: { txCode: true },
+          })
+        : [];
+    if (
+      evidence.length !== previous.length + 1 ||
+      evidence.some((row) => row.txCode.length <= 6)
+    )
+      throw new ConflictException(
+        'This reference has already been credited. Verify distinct bank transactions before approving.',
+      );
+  }
+
   /**
    * Atomically claims the deposit (only succeeds if it's still PENDING),
    * credits the wallet, and records the ledger + notification entries — all
@@ -793,6 +850,12 @@ export class DepositsService {
       }
       const creditedAmount: Prisma.Decimal =
         amountMismatch && bankAmount !== null ? bankAmount : deposit.amount;
+
+      const accountToCredit =
+        dto.paymentAccountId !== undefined
+          ? dto.paymentAccountId
+          : deposit.declaredPaymentAccountId;
+      await this.guardDepositCredit(tx, deposit, accountToCredit);
 
       // The row's amount becomes the credited amount, so the wallet, the
       // ledger, the user's own deposit history and the totals all tell the
@@ -841,10 +904,6 @@ export class DepositsService {
       // neither is set. An admin can still re-link or add transaction-code/
       // time detail afterward via updateReceivingAccount, which correctly
       // no-ops the ledger when the account doesn't change.
-      const accountToCredit =
-        dto.paymentAccountId !== undefined
-          ? dto.paymentAccountId
-          : deposit.declaredPaymentAccountId;
       await this.paymentAccountLedgerService.syncDepositLink(
         tx,
         credited,
@@ -1059,6 +1118,7 @@ export class DepositsService {
           throw new ForbiddenException(MANUAL_DEPOSIT_CUSTOMER_ONLY_MESSAGE);
         }
 
+        await lockDepositReference(tx, dto.reference);
         // Same duplicate-reference rule create() enforces — without it, an
         // admin recording a transfer the user ALSO submitted through the app
         // would let the same real-world payment credit the wallet twice (once
@@ -1089,6 +1149,11 @@ export class DepositsService {
         // declaredPaymentAccountId and the four receivingAccount* free-text
         // fields stay null — the admin can fill the FROM record later via the
         // existing table cell.
+        await this.guardDepositCredit(
+          tx,
+          { reference: dto.reference },
+          dto.destinationPaymentAccountId,
+        );
         const deposit = await tx.deposit.create({
           data: {
             userId: dto.userId,
@@ -1798,7 +1863,8 @@ export class DepositsService {
       // M-16: the bank's "from" name, beside the depositor's own name in
       // the verification dialog. Staff only — a user never sees it.
       bankCounterparty: deposit.bankTransaction?.counterparty ?? null,
-      bankCounterpartyAccount: deposit.bankTransaction?.counterpartyAccount ?? null,
+      bankCounterpartyAccount:
+        deposit.bankTransaction?.counterpartyAccount ?? null,
       // SEC-004: which phone captured the transfer — the dialog's "posted
       // by phone" line. Staff only.
       bankDeviceSerial: deposit.bankTransaction?.deviceSerial ?? null,

@@ -79,6 +79,7 @@ describe('Withdrawals — funds held at request (e2e)', () => {
       .send({
         amount,
         ...payout,
+        idempotencyKey: randomUUID(),
         ...(code === null ? {} : { withdrawalCode: code }),
       });
   }
@@ -249,6 +250,26 @@ describe('Withdrawals — funds held at request (e2e)', () => {
       type: TransactionType.WITHDRAWAL,
       status: TransactionStatus.COMPLETED,
     });
+  });
+
+  it('rejects unkeyed withdrawal requests before placing a hold', async () => {
+    await request(app.getHttpServer())
+      .post('/api/withdrawals')
+      .set('Authorization', 'Bearer ' + userToken)
+      .send({ ...payout, amount: 5000, withdrawalCode })
+      .expect(400);
+    expect(await balance()).toBe(10000);
+  });
+
+  it('one pending payout when web and mobile send different keys and both could be funded', async () => {
+    const responses = await Promise.all([
+      requestWithdrawal(5000).set('X-Client-Platform', 'WEB'),
+      requestWithdrawal(5000).set('X-Client-Platform', 'MOBILE'),
+    ]);
+    expect(responses.map((r) => r.status).sort()).toEqual([201, 409]);
+    expect(await balance()).toBe(5000);
+    expect(await prisma.withdrawal.count({ where: { userId } })).toBe(1);
+    expect(await prisma.transaction.count({ where: { userId } })).toBe(1);
   });
 
   it('two full-balance requests at once: exactly one is held, the other is refused, the balance never goes below zero', async () => {

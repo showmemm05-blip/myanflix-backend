@@ -35,6 +35,13 @@ export class RefreshTokenSweeperService {
 
   constructor(private readonly prisma: PrismaService) {}
 
+  @Cron(CronExpression.EVERY_HOUR)
+  async sweepSwitches() {
+    await this.prisma.sessionSwitch.deleteMany({
+      where: { expiresAt: { lte: new Date() } },
+    });
+  }
+
   @Cron(CronExpression.EVERY_DAY_AT_2AM)
   async sweepExpired(now = new Date()): Promise<number> {
     const cutoff = new Date(now.getTime() - REFRESH_TOKEN_GRACE_MS);

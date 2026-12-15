@@ -5,6 +5,7 @@ import request from 'supertest';
 import { randomUUID } from 'node:crypto';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
+import { WalletService } from '../src/wallet/wallet.service';
 import { LuckyService } from '../src/lucky-draw/lucky.service';
 import * as proof from '../src/lucky-draw/lucky-proof';
 
@@ -24,8 +25,9 @@ describe('Lucky Draw API on PostgreSQL', () => {
       .post(p)
       .set('Authorization', auth(i))
       .send(body);
-  async function create(last = 5) {
+  async function create(last = 5, duplicate = false) {
     const dto = {
+      id: randomUUID(),
       name: 'Prize',
       description: 'Test edition',
       price: 100,
@@ -38,7 +40,18 @@ describe('Lucky Draw API on PostgreSQL', () => {
       startsAt: new Date(Date.now() - 10000).toISOString(),
       endsAt: new Date(Date.now() + 600000).toISOString(),
     };
-    const r = await post(adminPath, dto, 0).expect(201);
+    const responses = await Promise.all(
+      Array.from({ length: duplicate ? 4 : 1 }, () =>
+        post(adminPath, dto, 0).expect(201),
+      ),
+    );
+    const r = responses[0];
+    if (duplicate) {
+      expect(
+        responses.every((response) => response.body.data.id === dto.id),
+      ).toBe(true);
+      await post(adminPath, { ...dto, price: dto.price + 1 }, 0).expect(409);
+    }
     const id = r.body.data.id;
     campaigns.push(id);
     return id;
@@ -88,6 +101,10 @@ describe('Lucky Draw API on PostgreSQL', () => {
     }
     if (app) await app.close();
   });
+  it('retries one admin campaign draft concurrently without opening other pools', async () => {
+    await create(5, true);
+  });
+
   it('restricts management, rejects duplicate inputs, and gives a contested number to one wallet only', async () => {
     await get(adminPath).expect(403);
     const id = await create();
@@ -128,7 +145,7 @@ describe('Lucky Draw API on PostgreSQL', () => {
     const key = randomUUID();
     const [a, b] = await Promise.all([
       buy(id, [1, 2], 1, key),
-      buy(id, [2, 1], 1, key),
+      buy(id, [2, 1], 1, key.toUpperCase()),
     ]);
     expect(a.status).toBe(201);
     expect(b.body.data.purchaseId).toBe(a.body.data.purchaseId);
@@ -209,5 +226,134 @@ describe('Lucky Draw API on PostgreSQL', () => {
       revenueKs: 0,
       buyers: 0,
     });
+  });
+
+  it.each([false, true])(
+    'only one purchase wins eight independent keys (multiple accounts: %s)',
+    async (multiple) => {
+      const id = await create();
+      const users = ids.slice(1);
+      const balances = async () =>
+        (
+          await db.wallet.findMany({
+            where: { userId: { in: users } },
+            orderBy: { userId: 'asc' },
+          })
+        ).map((w) => ({ userId: w.userId, balance: w.balance.toNumber() }));
+      const before = await balances();
+      const ledger = () =>
+        db.transaction.count({ where: { userId: { in: users } } });
+      const count = await ledger();
+      const results = await Promise.all(
+        Array.from({ length: 8 }, (_, i) =>
+          buy(id, [1], multiple ? 1 + (i % 2) : 1).set(
+            'X-Client-Platform',
+            i % 2 ? 'WEB' : 'MOBILE',
+          ),
+        ),
+      );
+      expect(results.map((r) => r.status).sort()).toEqual([
+        201, 409, 409, 409, 409, 409, 409, 409,
+      ]);
+      const receipts = await db.luckyPurchase.findMany({
+        where: { campaignId: id },
+        include: { tickets: true },
+      });
+      expect(receipts).toHaveLength(1);
+      const [receipt] = receipts;
+      expect(receipt.tickets.map((t) => t.number)).toEqual([1]);
+      // Verify the physical primary key independently of the service lock.
+      await expect(
+        db.luckyTicket.create({
+          data: { campaignId: id, number: 1, purchaseId: receipt.id },
+        }),
+      ).rejects.toMatchObject({ code: 'P2002' });
+      expect(receipt.id).toBe(
+        results.find((r) => r.status === 201)!.body.data.purchaseId,
+      );
+      expect(await balances()).toEqual(
+        before.map((w) => ({
+          ...w,
+          balance: w.balance - (w.userId === receipt.userId ? 100 : 0),
+        })),
+      );
+      expect(await ledger()).toBe(count + 1);
+      expect(
+        (await db.luckyCampaign.findUniqueOrThrow({ where: { id } })).sold,
+      ).toBe(1);
+    },
+  );
+
+  it('rolls back a debit that finishes after ticket sales close', async () => {
+    const id = await create();
+    const endsAt = new Date(Date.now() + 800);
+    await db.luckyCampaign.update({ where: { id }, data: { endsAt } });
+    const service = app.get(WalletService);
+    const debit = service.debitWithinTransaction.bind(service);
+    const before = await service.getByUserId(ids[2]);
+    const spy = jest
+      .spyOn(service, 'debitWithinTransaction')
+      .mockImplementationOnce(async (...args) => {
+        const result = await debit(...args);
+        await new Promise((resolve) =>
+          setTimeout(resolve, endsAt.getTime() - Date.now() + 20),
+        );
+        return result;
+      });
+    try {
+      const result = await buy(id, [2], 2);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(result.status).toBe(409);
+      expect(await db.luckyPurchase.count({ where: { campaignId: id } })).toBe(
+        0,
+      );
+      expect(
+        (await service.getByUserId(ids[2])).balance.equals(before.balance),
+      ).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('Thai checkout rejects a second device with stale holdings but permits a reviewed repeat purchase', async () => {
+    const drawNo = 52026;
+    const draw = await db.lotteryDraw.create({
+      data: {
+        drawNo,
+        thaiDrawDate: new Date('2031-03-01'),
+        drawAt: new Date('2031-03-01T10:00:00Z'),
+        salesCloseAt: new Date('2031-03-01T09:00:00Z'),
+        openedAt: new Date(),
+        status: 'OPEN',
+        ticketPrice: 10,
+        maxPerNumber: 20,
+      },
+    });
+    const checkout = (expectedHeld: number, idempotencyKey = randomUUID()) =>
+      post(
+        '/api/lottery/purchases',
+        {
+          drawNo,
+          idempotencyKey,
+          lines: [{ number: '120034', quantity: 1, expectedHeld }],
+        },
+        2,
+      );
+    try {
+      const results = await Promise.all([checkout(0), checkout(0)]);
+      expect(results.map((r) => r.status).sort()).toEqual([201, 409]);
+      const key = randomUUID();
+      const replay = await checkout(1, key).expect(201);
+      expect(
+        (await checkout(1, key.toUpperCase()).expect(201)).body.data.ref,
+      ).toBe(replay.body.data.ref);
+      expect(await db.lotteryTicket.count({ where: { drawId: draw.id } })).toBe(
+        2,
+      );
+    } finally {
+      await db.lotteryTicket.deleteMany({ where: { drawId: draw.id } });
+      await db.lotteryPurchase.deleteMany({ where: { drawId: draw.id } });
+      await db.lotteryDraw.delete({ where: { id: draw.id } });
+    }
   });
 });

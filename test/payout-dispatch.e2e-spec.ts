@@ -48,6 +48,7 @@ describe('Payout dispatch fences on PostgreSQL', () => {
     audit,
   );
   const suffix = randomUUID();
+  const customers: string[] = [];
   const userId = randomUUID(),
     staffId = randomUUID();
   const admin = {
@@ -86,15 +87,15 @@ describe('Payout dispatch fences on PostgreSQL', () => {
       await db.paymentAccountTransaction.deleteMany({
         where: { paymentAccountId: { in: accounts } },
       });
-      await db.notification.deleteMany({ where: { userId } });
-      await db.withdrawal.deleteMany({ where: { userId } });
-      await db.transaction.deleteMany({ where: { userId } });
-      await db.wallet.deleteMany({ where: { userId } });
+      await db.notification.deleteMany({ where: { userId: {in:[userId,...customers]} } });
+      await db.withdrawal.deleteMany({ where: { userId: {in:[userId,...customers]} } });
+      await db.transaction.deleteMany({ where: { userId: {in:[userId,...customers]} } });
+      await db.wallet.deleteMany({ where: { userId: {in:[userId,...customers]} } });
       await db.paymentAccount.deleteMany({ where: { id: { in: accounts } } });
       await db.auditLog.deleteMany({
         where: { OR: [{ targetId: { in: records } }, { actorId: staffId }] },
       });
-      await db.user.deleteMany({ where: { id: { in: [userId, staffId] } } });
+      await db.user.deleteMany({ where: { id: { in: [userId, staffId,...customers] } } });
     } finally {
       await db.$disconnect();
     }
@@ -114,6 +115,12 @@ describe('Payout dispatch fences on PostgreSQL', () => {
   }
 
   async function queue(accountId: string) {
+    // Separate customers can legitimately pay out the same amount to the
+    // same phone. Keep this ambiguity test independent of per-user dedup.
+    const userId = randomUUID();
+    customers.push(userId);
+    await db.user.create({data:{id:userId,username:'payout_'+userId,password:'fixture-only',wallet:{create:{balance:1000}}}});
+
     const hold = await db.transaction.create({
       data: { userId, type: 'WITHDRAWAL', status: 'PENDING', amount: 100 },
     });

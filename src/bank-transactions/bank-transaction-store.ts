@@ -106,6 +106,8 @@ export function transactionMetadata(row: StoredBankTransaction) {
   };
 }
 
+export class BankIdentityConflict extends Error {}
+
 /**
  * Q-BT0 — one stored row per event key. Read by the unique index first; a
  * key seen before is returned as-is (its state decides what the caller
@@ -128,17 +130,18 @@ export async function storeTransaction(
     where: { idempotencyKey: input.idempotencyKey },
   });
   if (existing) {
+    if (
+      existing.paymentAccountId !== input.paymentAccountId ||
+      existing.direction !== directionOf(input.direction) ||
+      existing.txCode.toUpperCase() !== input.txCode.toUpperCase() ||
+      !existing.amount.equals(input.amount) ||
+      existing.occurredAt.getTime() !== input.occurredAt.getTime()
+    ) {
+      throw new BankIdentityConflict('Bank event identity changed');
+    }
     // A receipt can arrive after its notification. Fill the sender account once
     // and require the same account, full code, amount, and bank time.
-    if (
-      input.counterpartyAccount &&
-      !existing.counterpartyAccount &&
-      existing.paymentAccountId === input.paymentAccountId &&
-      existing.direction === directionOf(input.direction) &&
-      existing.txCode === input.txCode &&
-      existing.amount.equals(input.amount) &&
-      existing.occurredAt.getTime() === input.occurredAt.getTime()
-    ) {
+    if (input.counterpartyAccount && !existing.counterpartyAccount) {
       const updated = await tx.bankTransaction.updateMany({
         where: { id: existing.id, counterpartyAccount: null },
         data: { counterpartyAccount: input.counterpartyAccount },

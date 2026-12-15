@@ -38,7 +38,12 @@ function makeUser(overrides: Partial<User> = {}): User {
 describe('AuthService — completeSignIn (shared sign-in tail)', () => {
   let service: AuthService;
   let sessions: { revokeAll: jest.Mock; disconnectUser: jest.Mock };
-  let prisma: { $transaction: jest.Mock; refreshToken: { create: jest.Mock } };
+  let prisma: {
+    $transaction: jest.Mock;
+    $queryRaw: jest.Mock;
+    sessionSwitch: { deleteMany: jest.Mock };
+    refreshToken: { findMany: jest.Mock; create: jest.Mock };
+  };
   let trackingService: { startSession: jest.Mock; fireAndForget: jest.Mock };
 
   beforeEach(async () => {
@@ -50,7 +55,14 @@ describe('AuthService — completeSignIn (shared sign-in tail)', () => {
     };
     prisma = {
       $transaction: jest.fn(),
-      refreshToken: { create: jest.fn().mockResolvedValue({}) },
+      $queryRaw: jest
+        .fn()
+        .mockResolvedValue([{ role: 'USER', status: 'ACTIVE' }]),
+      sessionSwitch: { deleteMany: jest.fn() },
+      refreshToken: {
+        findMany: jest.fn().mockResolvedValue([]),
+        create: jest.fn().mockResolvedValue({}),
+      },
     };
     prisma.$transaction.mockImplementation(
       (run: (tx: typeof prisma) => Promise<unknown>) => run(prisma),

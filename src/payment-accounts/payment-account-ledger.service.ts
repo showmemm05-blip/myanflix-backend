@@ -23,6 +23,7 @@ const CREDIT_TYPES = new Set<PaymentAccountTransactionType>([
 
 interface ApplyMovementInput {
   type: PaymentAccountTransactionType;
+  manualRequestKey?: string;
   amount: Prisma.Decimal | number;
   referenceCode: string | null;
   note: string | null;
@@ -67,12 +68,34 @@ export class PaymentAccountLedgerService {
     actor: AuthenticatedUser,
   ) {
     return this.prisma.$transaction(async (tx) => {
+      const manualRequestKey = dto.idempotencyKey.toLowerCase();
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('manual-ledger'), hashtext(${manualRequestKey}))`;
       const account = await tx.paymentAccount.findUnique({
         where: { id: paymentAccountId },
       });
       if (!account) throw new NotFoundException('Payment account not found');
 
+      const prior = await tx.paymentAccountTransaction.findUnique({
+        where: { manualRequestKey },
+      });
+      if (prior) {
+        if (
+          prior.paymentAccountId !== paymentAccountId ||
+          prior.performedByUserId !== actor.id ||
+          prior.type !== dto.type ||
+          !prior.amount.equals(dto.amount) ||
+          prior.referenceCode !== (dto.referenceCode ?? null) ||
+          prior.note !== (dto.note ?? null)
+        ) {
+          throw new ConflictException(
+            'This request already recorded a different entry.',
+          );
+        }
+        return { account, entry: prior, replayed: true };
+      }
+
       const movement = await this.applyMovement(tx, paymentAccountId, {
+        manualRequestKey,
         type: dto.type,
         amount: dto.amount,
         referenceCode: dto.referenceCode ?? null,
@@ -105,7 +128,7 @@ export class PaymentAccountLedgerService {
         tx,
       });
 
-      return movement;
+      return { ...movement, replayed: false };
     });
   }
 
@@ -254,6 +277,9 @@ export class PaymentAccountLedgerService {
     const entry = await tx.paymentAccountTransaction.create({
       data: {
         paymentAccountId,
+        ...(input.manualRequestKey && {
+          manualRequestKey: input.manualRequestKey,
+        }),
         type: input.type,
         amount,
         balanceBefore,

@@ -14,6 +14,7 @@ import { Role, UploadStatus } from '../generated/prisma/client';
 describe('MultipartUploadService', () => {
   let service: MultipartUploadService;
   let prisma: {
+    uploadOperationClaim: { createMany: jest.Mock; deleteMany: jest.Mock };
     multipartUploadSession: {
       findFirst: jest.Mock;
       findMany: jest.Mock;
@@ -50,6 +51,10 @@ describe('MultipartUploadService', () => {
     jest.clearAllMocks();
 
     prisma = {
+      uploadOperationClaim: {
+        createMany: jest.fn().mockResolvedValue({ count: 1 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
       multipartUploadSession: {
         findFirst: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
@@ -586,6 +591,7 @@ describe('MultipartUploadService', () => {
   describe('abortMultipart', () => {
     const session = {
       id: 'session-1',
+      status: UploadStatus.IN_PROGRESS,
       resourceType: 'movie',
       resourceId: 'movie-1',
       objectKey: 'videos/movie-1/original.mp4',
@@ -593,6 +599,15 @@ describe('MultipartUploadService', () => {
       fileSize: 10n,
       totalParts: 1,
     };
+
+    it('cannot abort an upload that finished while acquiring its claim', async () => {
+      prisma.multipartUploadSession.findUnique
+        .mockResolvedValueOnce(session)
+        .mockResolvedValueOnce({ ...session, status: UploadStatus.COMPLETED });
+      await service.abortMultipart(role, 'session-1');
+      expect(minioService.abortMultipartUpload).not.toHaveBeenCalled();
+      expect(prisma.multipartUploadSession.update).not.toHaveBeenCalled();
+    });
 
     it('aborts on MinIO and marks the session FAILED', async () => {
       prisma.multipartUploadSession.findUnique.mockResolvedValue(session);

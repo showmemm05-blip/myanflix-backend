@@ -1,3 +1,4 @@
+import { withUploadClaim } from './upload-claim';
 import {
   BadRequestException,
   Injectable,
@@ -153,72 +154,78 @@ export class MultipartUploadService {
 
     const key = type.buildKey(dto.resourceId, dto.relativePath);
 
-    const existing = await this.prisma.multipartUploadSession.findFirst({
-      where: {
-        resourceType: dto.resourceType,
-        resourceId: dto.resourceId,
-        objectKey: key,
-        fileSize: BigInt(dto.filesize),
-        status: UploadStatus.IN_PROGRESS,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    return withUploadClaim(this.prisma, `multipart:${key}`, async () => {
+      const existing = await this.prisma.multipartUploadSession.findFirst({
+        where: {
+          resourceType: dto.resourceType,
+          resourceId: dto.resourceId,
+          objectKey: key,
+          fileSize: BigInt(dto.filesize),
+          status: UploadStatus.IN_PROGRESS,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
 
-    if (existing) {
-      const uploadedParts = await this.listUploadedPartsIfLive(
-        existing.objectKey,
-        existing.minioUploadId,
-      );
-      if (uploadedParts) {
-        return {
-          sessionId: existing.id,
-          key: existing.objectKey,
-          partSize: existing.partSize,
-          totalParts: existing.totalParts,
-          uploadedParts,
-        };
+      if (existing) {
+        const uploadedParts = await this.listUploadedPartsIfLive(
+          existing.objectKey,
+          existing.minioUploadId,
+        );
+        if (uploadedParts) {
+          return {
+            sessionId: existing.id,
+            key: existing.objectKey,
+            partSize: existing.partSize,
+            totalParts: existing.totalParts,
+            uploadedParts,
+          };
+        }
+        // MinIO no longer has this upload (e.g. lifecycle-expired) — the row
+        // is stale; fail it and fall through to start a fresh one.
+        await this.markFailed(existing.id);
       }
-      // MinIO no longer has this upload (e.g. lifecycle-expired) — the row
-      // is stale; fail it and fall through to start a fresh one.
-      await this.markFailed(existing.id);
-    }
 
-    // Defense-in-depth against two live sessions piling up for the same key
-    // between UploadCleanupService's daily runs.
-    await this.abortStaleSessionsForKey(dto.resourceType, dto.resourceId, key);
+      // Defense-in-depth against two live sessions piling up for the same key
+      // between UploadCleanupService's daily runs.
+      await this.abortStaleSessionsForKey(
+        dto.resourceType,
+        dto.resourceId,
+        key,
+      );
 
-    const totalParts = Math.ceil(dto.filesize / MULTIPART_PART_SIZE);
-    const minioUploadId = await this.minioService.createMultipartUpload(key);
+      const totalParts = Math.ceil(dto.filesize / MULTIPART_PART_SIZE);
+      const minioUploadId = await this.minioService.createMultipartUpload(key);
 
-    const session = await this.prisma.multipartUploadSession.create({
-      data: {
+      const session = await this.prisma.multipartUploadSession.create({
+        data: {
+          resourceType: dto.resourceType,
+          resourceId: dto.resourceId,
+          objectKey: key,
+          fileSize: BigInt(dto.filesize),
+          partSize: MULTIPART_PART_SIZE,
+          totalParts,
+          minioUploadId,
+          status: UploadStatus.IN_PROGRESS,
+        },
+      });
+
+      await this.recordMultipart(user, 'init', {
+        id: session.id,
         resourceType: dto.resourceType,
         resourceId: dto.resourceId,
         objectKey: key,
         fileSize: BigInt(dto.filesize),
+        totalParts,
+      });
+
+      return {
+        sessionId: session.id,
+        key,
         partSize: MULTIPART_PART_SIZE,
         totalParts,
-        minioUploadId,
-        status: UploadStatus.IN_PROGRESS,
-      },
+        uploadedParts: [] as UploadedPart[],
+      };
     });
-
-    await this.recordMultipart(user, 'init', {
-      id: session.id,
-      resourceType: dto.resourceType,
-      resourceId: dto.resourceId,
-      objectKey: key,
-      fileSize: BigInt(dto.filesize),
-      totalParts,
-    });
-
-    return {
-      sessionId: session.id,
-      key,
-      partSize: MULTIPART_PART_SIZE,
-      totalParts,
-      uploadedParts: [] as UploadedPart[],
-    };
   }
 
   async getPartUrls(
@@ -256,67 +263,88 @@ export class MultipartUploadService {
     sessionId: string,
     parts: { partNumber: number; etag: string }[],
   ) {
-    const session = await this.getActiveSessionOrThrow(sessionId);
-    await this.resourceTypes.assertPermission(session.resourceType, user);
-    // The state gate again, at the moment the object would actually be
-    // assembled (M-22): a session lives up to 48 h, and a title that was
-    // UPLOADING at init can have been finalized or published since. The
-    // same 409 as init; the parts stay in MinIO for the abort route or the
-    // daily sweep to clear, exactly like any other session never completed.
-    await this.resourceTypes
-      .resolve(session.resourceType)
-      .assertExists(session.resourceId);
+    const target = await this.getSessionOrThrow(sessionId);
+    await this.resourceTypes.assertPermission(target.resourceType, user);
+    return withUploadClaim(
+      this.prisma,
+      `multipart:${target.objectKey}`,
+      async () => {
+        const session = await this.getActiveSessionOrThrow(sessionId);
+        // The state gate again, at the moment the object would actually be
+        // assembled (M-22): a session lives up to 48 h, and a title that was
+        // UPLOADING at init can have been finalized or published since. The
+        // same 409 as init; the parts stay in MinIO for the abort route or the
+        // daily sweep to clear, exactly like any other session never completed.
+        await this.resourceTypes
+          .resolve(session.resourceType)
+          .assertExists(session.resourceId);
 
-    if (parts.length !== session.totalParts) {
-      throw new BadRequestException(
-        `Expected ${session.totalParts} parts, received ${parts.length}`,
-      );
-    }
+        if (parts.length !== session.totalParts) {
+          throw new BadRequestException(
+            `Expected ${session.totalParts} parts, received ${parts.length}`,
+          );
+        }
 
-    // What MinIO actually holds must add up to the size declared at init —
-    // the count check above says nothing about bytes (M-23). A mismatch
-    // means the browser sent a different file than it announced; the
-    // upload is thrown away rather than assembled into the wrong object.
-    const received = await this.minioService.listUploadedParts(
-      session.objectKey,
-      session.minioUploadId,
+        // What MinIO actually holds must add up to the size declared at init —
+        // the count check above says nothing about bytes (M-23). A mismatch
+        // means the browser sent a different file than it announced; the
+        // upload is thrown away rather than assembled into the wrong object.
+        const received = await this.minioService.listUploadedParts(
+          session.objectKey,
+          session.minioUploadId,
+        );
+        const receivedBytes = received.reduce(
+          (sum, part) => sum + part.size,
+          0,
+        );
+        if (receivedBytes !== Number(session.fileSize)) {
+          await this.minioService.abortMultipartUpload(
+            session.objectKey,
+            session.minioUploadId,
+          );
+          await this.markFailed(sessionId);
+          throw new BadRequestException(
+            `Uploaded ${receivedBytes} bytes but the session was opened for ${Number(session.fileSize)} — the upload was discarded, start it again`,
+          );
+        }
+
+        await this.minioService.completeMultipartUpload(
+          session.objectKey,
+          session.minioUploadId,
+          parts,
+        );
+        await this.prisma.multipartUploadSession.update({
+          where: { id: sessionId },
+          data: { status: UploadStatus.COMPLETED },
+        });
+        await this.recordMultipart(user, 'complete', session);
+
+        return {
+          relativePath: session.objectKey,
+          status: UploadStatus.COMPLETED,
+        };
+      },
     );
-    const receivedBytes = received.reduce((sum, part) => sum + part.size, 0);
-    if (receivedBytes !== Number(session.fileSize)) {
-      await this.minioService.abortMultipartUpload(
-        session.objectKey,
-        session.minioUploadId,
-      );
-      await this.markFailed(sessionId);
-      throw new BadRequestException(
-        `Uploaded ${receivedBytes} bytes but the session was opened for ${Number(session.fileSize)} — the upload was discarded, start it again`,
-      );
-    }
-
-    await this.minioService.completeMultipartUpload(
-      session.objectKey,
-      session.minioUploadId,
-      parts,
-    );
-    await this.prisma.multipartUploadSession.update({
-      where: { id: sessionId },
-      data: { status: UploadStatus.COMPLETED },
-    });
-    await this.recordMultipart(user, 'complete', session);
-
-    return { relativePath: session.objectKey, status: UploadStatus.COMPLETED };
   }
 
   async abortMultipart(user: AuthenticatedUser, sessionId: string) {
     const session = await this.getSessionOrThrow(sessionId);
     await this.resourceTypes.assertPermission(session.resourceType, user);
 
-    await this.minioService.abortMultipartUpload(
-      session.objectKey,
-      session.minioUploadId,
+    return withUploadClaim(
+      this.prisma,
+      `multipart:${session.objectKey}`,
+      async () => {
+        const current = await this.getSessionOrThrow(sessionId);
+        if (current.status !== UploadStatus.IN_PROGRESS) return;
+        await this.minioService.abortMultipartUpload(
+          session.objectKey,
+          session.minioUploadId,
+        );
+        await this.markFailed(sessionId);
+        await this.recordMultipart(user, 'abort', session);
+      },
     );
-    await this.markFailed(sessionId);
-    await this.recordMultipart(user, 'abort', session);
   }
 
   /** One audit row per multipart lifecycle step — who touched which key of which title (M-22). */

@@ -31,7 +31,8 @@ describe('PaymentAccountLedgerService', () => {
   let service: PaymentAccountLedgerService;
   let prisma: {
     paymentAccount: { findUnique: jest.Mock; update: jest.Mock };
-    paymentAccountTransaction: { create: jest.Mock };
+    $executeRaw: jest.Mock;
+    paymentAccountTransaction: { create: jest.Mock; findUnique: jest.Mock };
     deposit: { updateMany: jest.Mock };
     withdrawal: { updateMany: jest.Mock };
     $transaction: jest.Mock;
@@ -40,7 +41,8 @@ describe('PaymentAccountLedgerService', () => {
   beforeEach(async () => {
     prisma = {
       paymentAccount: { findUnique: jest.fn(), update: jest.fn() },
-      paymentAccountTransaction: { create: jest.fn() },
+      $executeRaw: jest.fn(),
+      paymentAccountTransaction: { create: jest.fn(), findUnique: jest.fn() },
       deposit: { updateMany: jest.fn() },
       withdrawal: { updateMany: jest.fn() },
       // Every mocked prisma method above lives directly on `prisma`, so — same
@@ -72,7 +74,11 @@ describe('PaymentAccountLedgerService', () => {
       await expect(
         service.recordManualEntry(
           'nope',
-          { type: PaymentAccountTransactionType.MANUAL_CREDIT, amount: 500 },
+          {
+            idempotencyKey: '00000000-0000-4000-8000-000000000111',
+            type: PaymentAccountTransactionType.MANUAL_CREDIT,
+            amount: 500,
+          },
           admin,
         ),
       ).rejects.toThrow(NotFoundException);
@@ -94,6 +100,7 @@ describe('PaymentAccountLedgerService', () => {
       const { entry } = await service.recordManualEntry(
         'acct-1',
         {
+          idempotencyKey: '00000000-0000-4000-8000-000000000111',
           type: PaymentAccountTransactionType.MANUAL_CREDIT,
           amount: 500,
           note: 'top-up',
@@ -131,7 +138,11 @@ describe('PaymentAccountLedgerService', () => {
 
       const { entry } = await service.recordManualEntry(
         'acct-1',
-        { type: PaymentAccountTransactionType.MANUAL_DEBIT, amount: 500 },
+        {
+          idempotencyKey: '00000000-0000-4000-8000-000000000111',
+          type: PaymentAccountTransactionType.MANUAL_DEBIT,
+          amount: 500,
+        },
         admin,
       );
 

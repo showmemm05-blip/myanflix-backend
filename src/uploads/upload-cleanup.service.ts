@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { withUploadClaim } from './upload-claim';
+import { ConflictException, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { rm, readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -156,17 +157,38 @@ export class UploadCleanupService {
       where: { status: UploadStatus.IN_PROGRESS, updatedAt: { lt: cutoff } },
     });
 
+    let swept = 0;
     for (const session of stale) {
-      await this.minioService.abortMultipartUpload(
-        session.objectKey,
-        session.minioUploadId,
-      );
-      await this.prisma.multipartUploadSession.update({
-        where: { id: session.id },
-        data: { status: UploadStatus.FAILED },
-      });
+      try {
+        await withUploadClaim(
+          this.prisma,
+          `multipart:${session.objectKey}`,
+          async () => {
+            const current = await this.prisma.multipartUploadSession.findFirst({
+              where: {
+                id: session.id,
+                status: UploadStatus.IN_PROGRESS,
+                updatedAt: { lt: cutoff },
+              },
+              select: { id: true },
+            });
+            if (!current) return;
+            await this.minioService.abortMultipartUpload(
+              session.objectKey,
+              session.minioUploadId,
+            );
+            await this.prisma.multipartUploadSession.update({
+              where: { id: session.id },
+              data: { status: UploadStatus.FAILED },
+            });
+            swept++;
+          },
+        );
+      } catch (error) {
+        if (!(error instanceof ConflictException)) throw error;
+      }
     }
-    return stale.length;
+    return swept;
   }
 
   private async sweepOrphanedMinioUploads(): Promise<number> {

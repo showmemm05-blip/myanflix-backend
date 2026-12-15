@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   HttpStatus,
   Injectable,
@@ -275,6 +276,23 @@ export class CommentsService {
     const created = await this.prisma.$transaction(async (tx) => {
       // Held until commit; released on the rollback a 429 causes too.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('comments.post'), hashtext(${userId}))`;
+
+      // The posting quota alone allows two identical requests in the same
+      // burst. Compare within the per-account transaction lock.
+      const duplicate = await tx.comment.findFirst({
+        where: {
+          userId,
+          movieId,
+          seriesId,
+          bookId,
+          parentId: dto.parentId ?? null,
+          body,
+          createdAt: { gte: new Date(Date.now() - 10_000) },
+        },
+        select: { id: true },
+      });
+      if (duplicate)
+        throw new ConflictException('This comment was just posted.');
 
       await this.assertWithinPostingLimits(tx, userId);
 

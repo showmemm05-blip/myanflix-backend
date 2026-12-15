@@ -1,4 +1,10 @@
-import { BadRequestException, HttpStatus, Injectable } from '@nestjs/common';
+import { lockAccountStatus } from '../users/account-status-lock';
+import {
+  BadRequestException,
+  HttpStatus,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
 import {
   LotteryPurchaseStatus,
   Prisma,
@@ -136,8 +142,9 @@ export class LotteryPurchasesService {
   async create(
     user: AuthenticatedUser,
     dto: CreateLotteryPurchaseDto,
-    now = new Date(),
+    now?: Date,
   ): Promise<PurchaseReceipt> {
+    const key = dto.idempotencyKey.toLowerCase();
     const lines = normaliseLines(dto.lines);
     const draw = await this.draws.findRowByDrawNo(dto.drawNo);
 
@@ -147,18 +154,17 @@ export class LotteryPurchasesService {
         async (tx): Promise<CheckoutResult> => {
           // The fast path: a plain retry of a key already written never
           // waits for the draw lock.
-          const existing = await this.findByKey(
-            tx,
-            user.id,
-            dto.idempotencyKey,
-          );
+          const existing = await this.findByKey(tx, user.id, key);
           if (existing) return { replayed: true, purchase: existing };
           return this.checkout(
             tx,
             user.id,
             draw,
-            dto.idempotencyKey,
+            key,
             lines,
+            new Map(
+              dto.lines.map((line) => [line.number, line.expectedHeld ?? 0]),
+            ),
             now,
           );
         },
@@ -174,11 +180,7 @@ export class LotteryPurchasesService {
         error instanceof Prisma.PrismaClientKnownRequestError &&
         error.code === 'P2002'
       ) {
-        const existing = await this.findByKey(
-          this.prisma,
-          user.id,
-          dto.idempotencyKey,
-        );
+        const existing = await this.findByKey(this.prisma, user.id, key);
         if (existing) return this.replay(existing, user.id, draw.id, lines);
       }
       throw error;
@@ -263,7 +265,8 @@ export class LotteryPurchasesService {
     found: LotteryDraw,
     idempotencyKey: string,
     lines: PurchaseLine[],
-    now: Date,
+    reviewed: ReadonlyMap<string, number>,
+    now: Date | undefined,
   ): Promise<CheckoutResult> {
     // The draw row is the lock for its ticket seqs and its per-number
     // counts (session-revocation precedent): everything below reads the
@@ -279,7 +282,8 @@ export class LotteryPurchasesService {
     const draw = await tx.lotteryDraw.findUniqueOrThrow({
       where: { id: found.id },
     });
-    if (!this.draws.isSellingNow(draw, now)) {
+    const assertSelling = () => {
+      if (this.draws.isSellingNow(draw, now ?? new Date())) return;
       throw lotteryError(
         HttpStatus.BAD_REQUEST,
         LOTTERY_ERRORS.SALES_CLOSED,
@@ -289,7 +293,8 @@ export class LotteryPurchasesService {
           salesCloseAt: draw.salesCloseAt.toISOString(),
         },
       );
-    }
+    };
+    assertSelling();
 
     const numbers = lines.map((line) => line.number);
     const offSale = await offSaleNumbers(tx, draw.id, numbers);
@@ -324,10 +329,36 @@ export class LotteryPurchasesService {
       );
     }
 
+    // The draw lock keeps these counts stable until the sale commits. A
+    // distinct key from a second device cannot silently buy the same cart.
+    const changed = numbers.flatMap((number) => {
+      const have = held.get(number) ?? 0;
+      return reviewed.get(number) === have
+        ? []
+        : [
+            {
+              number,
+              held: have,
+              left: leftToBuy(draw.maxPerNumber, have, false),
+            },
+          ];
+    });
+    if (changed.length) {
+      throw lotteryError(
+        HttpStatus.CONFLICT,
+        LOTTERY_ERRORS.HOLDINGS_CHANGED,
+        'Your tickets changed. Check your purchases before buying again.',
+        { details: changed },
+      );
+    }
+    if ((await lockAccountStatus(tx, userId)) !== 'ACTIVE')
+      throw new UnauthorizedException('This account is no longer active');
+
     const quantity = lines.reduce((sum, line) => sum + line.quantity, 0);
     const unitPrice = draw.ticketPrice;
     const total = unitPrice.mul(quantity);
     const wallet = await this.debit(tx, userId, total);
+    assertSelling();
 
     const transaction = await tx.transaction.create({
       data: {
@@ -337,7 +368,7 @@ export class LotteryPurchasesService {
         status: 'COMPLETED',
       },
     });
-    const ref = purchaseRef(await nextPurchaseRefSeq(tx), now);
+    const ref = purchaseRef(await nextPurchaseRefSeq(tx), now ?? new Date());
     const purchase = await tx.lotteryPurchase.create({
       data: {
         ref,

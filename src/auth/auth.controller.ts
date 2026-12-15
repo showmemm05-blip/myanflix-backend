@@ -2,6 +2,7 @@ import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
 import { Public } from '../common/decorators/public.decorator';
 import { ThrottleAuth } from '../common/throttling/throttling.config';
 import { AuthService } from './auth.service';
+import { SessionSwitchDto } from './dto/session-switch.dto';
 import { LoginDto } from './dto/login.dto';
 import { RefreshTokenDto } from './dto/refresh-token.dto';
 import { RequestOtpDto } from './dto/request-otp.dto';
@@ -65,6 +66,22 @@ export class AuthController {
       dto.password,
       dto.stepToken,
     );
+  }
+
+  @Public()
+  @ThrottleAuth('credential')
+  @HttpCode(HttpStatus.OK)
+  @Post('session-switch/confirm')
+  confirmSwitch(@Body() dto: SessionSwitchDto) {
+    return this.authService.confirmSwitch(dto.switchToken);
+  }
+
+  @Public()
+  @ThrottleAuth('session')
+  @HttpCode(HttpStatus.OK)
+  @Post('session-switch/cancel')
+  cancelSwitch(@Body() dto: SessionSwitchDto) {
+    return this.authService.cancelSwitch(dto.switchToken);
   }
 
   /**

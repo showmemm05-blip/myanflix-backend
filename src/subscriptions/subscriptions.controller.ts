@@ -21,6 +21,7 @@ export class SubscriptionsController {
       dto.planId,
       dto.idempotencyKey,
       dto.requestUserId,
+      dto.expectedExpiryMs,
     );
   }
 }

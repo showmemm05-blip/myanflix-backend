@@ -5,6 +5,7 @@ import {
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { lockAccountStatus } from '../users/account-status-lock';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { type LuckyCampaign, Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -40,6 +41,8 @@ export class LuckyService {
   ) {}
 
   private view(c: LuckyCampaign) {
+    // The public projection deliberately omits both staff identities.
+    // eslint-disable-next-line @typescript-eslint/no-unused-vars
     const { createdBy, drawnBy, ...fields } = c;
     return {
       ...fields,
@@ -49,25 +52,42 @@ export class LuckyService {
     };
   }
   async create(dto: CreateCampaignDto, actor: string) {
-    const startsAt = new Date(dto.startsAt),
-      endsAt = new Date(dto.endsAt);
-    if (endsAt <= startsAt || endsAt <= new Date())
-      throw new BadRequestException(
-        'Closing time must follow opening time and be in the future.',
-      );
-    if (dto.last < dto.first || dto.last - dto.first >= 10000)
-      throw new BadRequestException('Choose a range of 1 to 10,000 numbers.');
-    return this.view(
-      await this.db.luckyCampaign.create({
-        data: {
-          ...dto,
-          pictureUrl: this.images.canonicalImageUrl(dto.pictureUrl),
-          startsAt,
-          endsAt,
-          createdBy: actor,
-        },
-      }),
-    );
+    const id = dto.id.toLowerCase();
+    const startsAt = new Date(dto.startsAt);
+    const endsAt = new Date(dto.endsAt);
+    const pictureUrl = this.images.canonicalImageUrl(dto.pictureUrl);
+    // Use the primary key itself as the admin's draft identifier.
+    const campaign = await this.db.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('lucky-create'), hashtext(${id}))`;
+      const existing = await tx.luckyCampaign.findUnique({ where: { id } });
+      if (existing) {
+        if (
+          existing.createdBy !== actor ||
+          existing.name !== dto.name ||
+          existing.description !== dto.description ||
+          existing.price !== dto.price ||
+          existing.first !== dto.first ||
+          existing.last !== dto.last ||
+          existing.startsAt.getTime() !== startsAt.getTime() ||
+          existing.endsAt.getTime() !== endsAt.getTime() ||
+          existing.pictureUrl !== pictureUrl
+        )
+          throw new ConflictException(
+            'A different campaign was already created for this draft.',
+          );
+        return existing;
+      }
+      if (endsAt <= startsAt || endsAt <= new Date())
+        throw new BadRequestException(
+          'Closing time must follow opening time and be in the future.',
+        );
+      if (dto.last < dto.first || dto.last - dto.first >= 10000)
+        throw new BadRequestException('Choose a range of 1 to 10,000 numbers.');
+      return tx.luckyCampaign.create({
+        data: { ...dto, id, pictureUrl, startsAt, endsAt, createdBy: actor },
+      });
+    });
+    return this.view(campaign);
   }
   async list(
     page: number,
@@ -302,84 +322,104 @@ export class LuckyService {
       );
   }
   async buy(id: string, userId: string, dto: BuyLuckyDto) {
+    const requestKey = dto.requestKey.toLowerCase();
     const numbers = [...dto.numbers].sort((a, b) => a - b);
-    const result = await this.db.$transaction(
-      async (tx) => {
-        const c = await this.locked(id, tx);
-        const prior = await tx.luckyPurchase.findUnique({
-          where: {
-            campaignId_userId_requestKey: {
+    const result = await this.db
+      .$transaction(
+        async (tx) => {
+          const c = await this.locked(id, tx);
+          const prior = await tx.luckyPurchase.findUnique({
+            where: {
+              campaignId_userId_requestKey: {
+                campaignId: id,
+                userId,
+                requestKey,
+              },
+            },
+            include: {
+              tickets: { select: { number: true }, orderBy: { number: 'asc' } },
+            },
+          });
+          if (prior) {
+            if (
+              JSON.stringify(numbers) !==
+              JSON.stringify(prior.tickets.map((t) => t.number))
+            )
+              throw new ConflictException(
+                'Purchase key already used for other numbers.',
+              );
+            return { id: prior.id, balance: null };
+          }
+          if (campaignStatus(c) !== 'active')
+            throw new ConflictException('Ticket sales are closed.');
+          if (numbers.some((n) => n < c.first || n > c.last))
+            throw new BadRequestException(
+              'Ticket number is outside this campaign.',
+            );
+          const taken = await tx.luckyTicket.findMany({
+            where: { campaignId: id, number: { in: numbers } },
+            select: { number: true },
+          });
+          if (taken.length)
+            throw new ConflictException(
+              'Already sold: ' + taken.map((t) => t.number).join(', '),
+            );
+          if ((await lockAccountStatus(tx, userId)) !== 'ACTIVE')
+            throw new ConflictException('This account is no longer active.');
+          const total = c.price * numbers.length;
+          const wallet = await this.wallet.debitWithinTransaction(
+            tx,
+            userId,
+            total,
+          );
+          // The conditional wallet update can wait on another checkout. Refuse
+          // a late sale inside this transaction so the debit is rolled back.
+          if (campaignStatus(c) !== 'active')
+            throw new ConflictException('Ticket sales are closed.');
+          const ledger = await tx.transaction.create({
+            data: {
+              type: 'LOTTERY_PURCHASE',
+              userId,
+              amount: total,
+              status: 'COMPLETED',
+            },
+          });
+          const receipt = await tx.luckyPurchase.create({
+            data: {
               campaignId: id,
               userId,
-              requestKey: dto.requestKey,
+              requestKey,
+              transactionId: ledger.id,
             },
-          },
-          include: {
-            tickets: { select: { number: true }, orderBy: { number: 'asc' } },
-          },
-        });
-        if (prior) {
-          if (
-            JSON.stringify(numbers) !==
-            JSON.stringify(prior.tickets.map((t) => t.number))
-          )
-            throw new ConflictException(
-              'Purchase key already used for other numbers.',
-            );
-          return { id: prior.id, balance: null };
+          });
+          await tx.luckyTicket.createMany({
+            data: numbers.map((number) => ({
+              campaignId: id,
+              number,
+              purchaseId: receipt.id,
+            })),
+          });
+          const updated = await tx.luckyCampaign.update({
+            where: { id },
+            data: { sold: { increment: numbers.length } },
+          });
+          if (updated.sold === c.last - c.first + 1)
+            await this.seal(updated, tx);
+          return { id: receipt.id, balance: wallet.balance.toNumber() };
+        },
+        { maxWait: 5000, timeout: 12000 },
+      )
+      .catch((error: unknown) => {
+        if (
+          error instanceof Prisma.PrismaClientKnownRequestError &&
+          ['P2024', 'P2028', 'P2034'].includes(error.code)
+        ) {
+          throw new ServiceUnavailableException(
+            'Checkout is busy. Retry the same selection with the same request key.',
+          );
         }
-        if (campaignStatus(c) !== 'active')
-          throw new ConflictException('Ticket sales are closed.');
-        if (numbers.some((n) => n < c.first || n > c.last))
-          throw new BadRequestException(
-            'Ticket number is outside this campaign.',
-          );
-        const taken = await tx.luckyTicket.findMany({
-          where: { campaignId: id, number: { in: numbers } },
-          select: { number: true },
-        });
-        if (taken.length)
-          throw new ConflictException(
-            'Already sold: ' + taken.map((t) => t.number).join(', '),
-          );
-        const total = c.price * numbers.length;
-        const wallet = await this.wallet.debitWithinTransaction(
-          tx,
-          userId,
-          total,
-        );
-        const ledger = await tx.transaction.create({
-          data: {
-            type: 'LOTTERY_PURCHASE',
-            userId,
-            amount: total,
-            status: 'COMPLETED',
-          },
-        });
-        const receipt = await tx.luckyPurchase.create({
-          data: {
-            campaignId: id,
-            userId,
-            requestKey: dto.requestKey,
-            transactionId: ledger.id,
-          },
-        });
-        await tx.luckyTicket.createMany({
-          data: numbers.map((number) => ({
-            campaignId: id,
-            number,
-            purchaseId: receipt.id,
-          })),
-        });
-        const updated = await tx.luckyCampaign.update({
-          where: { id },
-          data: { sold: { increment: numbers.length } },
-        });
-        if (updated.sold === c.last - c.first + 1) await this.seal(updated, tx);
-        return { id: receipt.id, balance: wallet.balance.toNumber() };
-      },
-      { maxWait: 5000, timeout: 12000 },
-    );
+        throw error;
+      });
     if (result.balance !== null) {
       this.realtime.notifyUserBalanceUpdated(userId, result.balance);
       this.realtime.notifyLuckyDrawChanged(id);

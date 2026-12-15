@@ -28,6 +28,7 @@ export const LOTTERY_ERRORS = {
   NUMBER_OFF_SALE: 'LOTTERY_NUMBER_OFF_SALE',
   /** details: [{ number, held, left }] for every number over the limit. */
   LIMIT_EXCEEDED: 'LOTTERY_LIMIT_EXCEEDED',
+  HOLDINGS_CHANGED: 'LOTTERY_HOLDINGS_CHANGED',
   /** details: { total, balance }. */
   INSUFFICIENT_BALANCE: 'LOTTERY_INSUFFICIENT_BALANCE',
   BAD_NUMBER: 'LOTTERY_BAD_NUMBER',

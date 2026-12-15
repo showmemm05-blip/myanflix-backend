@@ -359,7 +359,7 @@ describe('Stream grant (e2e)', () => {
     });
 
     it('unsubscribed USER: 200 with a capped playlist on a movie with a legacy Premium flag', async () => {
-      const exists = jest.spyOn(app.get(MinioService), 'objectExists').mockResolvedValue(true);
+      const exists = jest.spyOn(MinioService.prototype, 'objectExists').mockResolvedValue(true);
       try {
         const res = await api()
           .get(`/api/videos/${movieId}/stream`)

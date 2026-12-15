@@ -45,6 +45,9 @@ export class CreateWalletAdjustmentDto {
    * on WalletAdjustment.idempotencyKey makes a double-submitted dialog replay
    * the first write instead of adjusting the balance twice.
    */
+  @Transform(({ value }: { value: unknown }) =>
+    typeof value === 'string' ? value.toLowerCase() : value,
+  )
   @IsUUID('4')
   idempotencyKey!: string;
 }

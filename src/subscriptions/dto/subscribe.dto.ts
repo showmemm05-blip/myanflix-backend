@@ -1,10 +1,13 @@
-import { IsOptional, IsUUID } from 'class-validator';
+import { IsInt, IsOptional, IsUUID, Min } from 'class-validator';
 
 export class SubscribeDto {
-  /** Older clients omit this key. Updated clients persist one per pending intent. */
-  @IsOptional()
   @IsUUID('4')
-  idempotencyKey?: string;
+  idempotencyKey!: string;
+
+  /** The active expiry displayed before confirmation, or zero for a new plan. */
+  @IsInt()
+  @Min(0)
+  expectedExpiryMs!: number;
 
   /** Reject a pending write retried by a client after switching accounts. */
   @IsOptional()

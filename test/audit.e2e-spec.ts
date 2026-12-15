@@ -100,11 +100,8 @@ describe('Audit log (e2e)', () => {
         language: 'en',
         releaseYear: 2024,
         duration: 100,
-        // Pinned explicitly so the title is the only change the PUT below can
-        // carry in its diff. (CreateMovieDto no longer has an `accessType`
-        // class default that UpdateMovieDto could inherit — F-002 — so the
-        // value itself is arbitrary; SUBSCRIPTION matches the schema default.)
-        accessType: AccessType.SUBSCRIPTION,
+        // Standalone movie updates enforce FREE. This fixture changes only the title.
+        accessType: AccessType.FREE,
         status: MovieStatus.DRAFT,
       },
     });
