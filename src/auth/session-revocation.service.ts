@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, UnauthorizedException } from '@nestjs/common';
 import { Observable, Subject } from 'rxjs';
 import type { Prisma } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
@@ -23,6 +23,8 @@ export interface RevokeAllOptions {
    * who just changed it is not thrown out with everyone else.
    */
   exceptSessionId?: string;
+  /** Recheck the customer under the same lock as session replacement. */
+  customerSignIn?: boolean;
   /** Write inside the caller's interactive transaction. */
   client?: Prisma.TransactionClient;
 }
@@ -91,16 +93,27 @@ export class SessionRevocationService {
   async revokeAll(
     userId: string,
     options: RevokeAllOptions = {},
-  ): Promise<void> {
+  ): Promise<number> {
     if (!options.client) {
-      await this.prisma.$transaction((tx) =>
+      return this.prisma.$transaction((tx) =>
         this.revokeAll(userId, { ...options, client: tx }),
       );
-      return;
     }
     const { client } = options;
-    await client.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${userId} FOR UPDATE`;
-    const revokedAt = new Date();
+    const [account] = await client.$queryRaw<
+      { sessionsRevokedAt: Date | null; role: string; status: string }[]
+    >`SELECT "sessionsRevokedAt", "role", "status" FROM "users" WHERE "id" = ${userId} FOR UPDATE`;
+    if (
+      options.customerSignIn &&
+      (account?.role !== 'USER' || account.status !== 'ACTIVE')
+    ) {
+      throw new UnauthorizedException('This account is no longer active');
+    }
+    // Two logins (or a refresh and a login) can land in one millisecond.
+    // Advance strictly beyond both, and stamp the successor at this cutoff.
+    const revokedAt = new Date(
+      Math.max(Date.now(), account?.sessionsRevokedAt?.getTime() ?? 0) + 1,
+    );
     await client.refreshToken.updateMany({
       where: {
         userId,
@@ -115,6 +128,7 @@ export class SessionRevocationService {
       where: { id: userId },
       data: { sessionsRevokedAt: revokedAt },
     });
+    return revokedAt.getTime();
   }
 
   /** `revokeAll` in its own transaction, then every socket of the account is closed. */

@@ -79,7 +79,7 @@ const OTP_PURPOSES: Record<OtpRequestPurpose, OtpPurpose> = {
 /** The account row /auth/refresh share-locks: all a token pair needs (B2). */
 type RefreshAccountRow = Pick<
   User,
-  'id' | 'username' | 'role' | 'appRoleId' | 'status'
+  'id' | 'username' | 'role' | 'appRoleId' | 'status' | 'sessionsRevokedAt'
 >;
 
 function toAuthenticatedUser(
@@ -246,24 +246,7 @@ export class AuthService {
       user = await this.createPhoneAccount(phone, password);
     }
 
-    if (user.status !== 'ACTIVE') {
-      throw new UnauthorizedException('This account is no longer active');
-    }
-
-    const authenticatedUser: AuthenticatedUser = {
-      id: user.id,
-      username: user.username,
-      role: user.role,
-      appRoleId: user.appRoleId,
-    };
-    const tokens = await this.issueTokens(authenticatedUser);
-    // Same session bookkeeping as password login — this is the sign-in path
-    // both the website and the mobile app actually use.
-    this.trackingService.fireAndForget(
-      'session start',
-      this.trackingService.startSession(user.id),
-    );
-    return { user: authenticatedUser, ...tokens };
+    return this.completeSignIn(user);
   }
 
   /**
@@ -307,8 +290,7 @@ export class AuthService {
   /**
    * The tail every sign-in shares: the ACTIVE gate, the token pair, the
    * session row. Public so Google sign-in (GoogleAuthService) ends exactly
-   * the way a phone OTP sign-in does. verifyPhoneOtp above deliberately
-   * keeps its own inline copy — that path is frozen by design.
+   * the way a phone OTP sign-in does.
    */
   async completeSignIn(
     user: User,
@@ -322,7 +304,20 @@ export class AuthService {
       role: user.role,
       appRoleId: user.appRoleId,
     };
-    const tokens = await this.issueTokens(authenticatedUser);
+    // A successful customer login replaces the prior phone/browser session.
+    // Refresh and staff sign-in deliberately do not take this path. If signing
+    // or storing the new pair fails, the old session survives the rollback.
+    const customer = user.role === Role.USER;
+    const tokens = customer
+      ? await this.prisma.$transaction(async (tx) => {
+          const cutoff = await this.sessions.revokeAll(user.id, {
+            client: tx,
+            customerSignIn: true,
+          });
+          return this.issueTokens(authenticatedUser, tx, cutoff);
+        })
+      : await this.issueTokens(authenticatedUser);
+    if (customer) this.sessions.disconnectUser(user.id);
     this.trackingService.fireAndForget(
       'session start',
       this.trackingService.startSession(user.id),
@@ -404,7 +399,7 @@ export class AuthService {
     // refresh_tokens, in that order.
     const tokens = await this.prisma.$transaction(async (tx) => {
       const [account] = await tx.$queryRaw<RefreshAccountRow[]>`
-        SELECT "id", "username", "role", "appRoleId", "status"
+        SELECT "id", "username", "role", "appRoleId", "status", "sessionsRevokedAt"
         FROM "users" WHERE "id" = ${payload.sub} FOR SHARE`;
       if (!account) {
         throw new UnauthorizedException('Invalid or expired refresh token');
@@ -435,7 +430,11 @@ export class AuthService {
       // through must not spring back to life on reactivation either. So the
       // consume above COMMITS and the refusal is thrown after it.
       if (account.status !== UserStatus.ACTIVE) return null;
-      return this.issueTokens(toAuthenticatedUser(account), tx);
+      return this.issueTokens(
+        toAuthenticatedUser(account),
+        tx,
+        account.sessionsRevokedAt?.getTime(),
+      );
     });
     if (!tokens) {
       throw new UnauthorizedException('This account is no longer active');
@@ -498,6 +497,7 @@ export class AuthService {
   private async issueTokens(
     user: AuthenticatedUser,
     client: Prisma.TransactionClient | PrismaService = this.prisma,
+    cutoff = 0,
   ): Promise<AuthTokens> {
     // The refresh row's id doubles as the session id (`sid`) the access
     // token carries — what a self-service password change keeps signed in.
@@ -506,7 +506,7 @@ export class AuthService {
     const accessPayload: JwtPayload = {
       sub: user.id,
       sid: jti,
-      ims: Date.now(),
+      ims: Math.max(Date.now(), cutoff),
     };
     const accessToken = await this.jwtService.signAsync(accessPayload, {
       secret: this.configService.get<string>('JWT_SECRET'),

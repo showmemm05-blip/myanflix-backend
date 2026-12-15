@@ -6,6 +6,7 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { randomInt } from 'node:crypto';
 import { AppModule } from '../src/app.module';
+import { AuthService, type AuthTokens } from '../src/auth/auth.service';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { OtpCodeHasher } from '../src/otp/otp-code.hasher';
 import type { RefreshPayload } from '../src/auth/types/jwt-payload.type';
@@ -40,6 +41,12 @@ describe('Auth refresh rotation (e2e)', () => {
         expiresAt: new Date(Date.now() + 5 * 60 * 1000),
       },
     });
+
+  function readData<T = AuthTokens>(response: { body: unknown }): T {
+    const envelope = response.body as { success: boolean; data: T };
+    expect(envelope.success).toBe(true);
+    return envelope.data;
+  }
 
   function postRefresh(token: string) {
     return request(app.getHttpServer())
@@ -90,8 +97,9 @@ describe('Auth refresh rotation (e2e)', () => {
       })
       .expect(200);
 
-    userId = registered.body.data.user.id;
-    refreshToken = registered.body.data.refreshToken;
+    const session = readData<AuthTokens & { user: { id: string } }>(registered);
+    userId = session.user.id;
+    refreshToken = session.refreshToken;
   });
 
   afterAll(async () => {
@@ -128,10 +136,10 @@ describe('Auth refresh rotation (e2e)', () => {
     }
 
     const [winner] = winners;
-    expect(winner.body.success).toBe(true);
-    expect(typeof winner.body.data.accessToken).toBe('string');
-    expect(typeof winner.body.data.refreshToken).toBe('string');
-    refreshToken = winner.body.data.refreshToken;
+    const tokens = readData(winner);
+    expect(typeof tokens.accessToken).toBe('string');
+    expect(typeof tokens.refreshToken).toBe('string');
+    refreshToken = tokens.refreshToken;
   });
 
   it('one live token remains after the burst', async () => {
@@ -148,7 +156,7 @@ describe('Auth refresh rotation (e2e)', () => {
     const consumed = refreshToken;
 
     const first = await postRefresh(consumed).expect(200);
-    refreshToken = first.body.data.refreshToken;
+    refreshToken = readData(first).refreshToken;
 
     const replay = await postRefresh(consumed).expect(401);
     expect(replay.body).toEqual({
@@ -159,8 +167,68 @@ describe('Auth refresh rotation (e2e)', () => {
 
   it('the rotated token refreshes again: 200', async () => {
     const res = await postRefresh(refreshToken).expect(200);
-    expect(res.body.data.refreshToken).not.toBe(refreshToken);
-    refreshToken = res.body.data.refreshToken;
+    expect(readData(res).refreshToken).not.toBe(refreshToken);
+    refreshToken = readData(res).refreshToken;
+  });
+
+  it('a completed second sign-in replaces both tokens on the first device', async () => {
+    const first = readData(await postRefresh(refreshToken).expect(200));
+    const profile = (access: string) =>
+      request(app.getHttpServer())
+        .get('/api/users/me')
+        .set('Authorization', 'Bearer ' + access);
+    const step = await request(app.getHttpServer())
+      .post('/api/auth/phone/verify-password')
+      .send({ phone: refreshPhone, password: 'qa-refresh-password' })
+      .expect(200);
+    await profile(first.accessToken).expect(200);
+    await giveCode(refreshPhone, '200000');
+    const second = await request(app.getHttpServer())
+      .post('/api/auth/otp/verify')
+      .send({
+        phone: refreshPhone,
+        code: '200000',
+        stepToken: readData<{ stepToken: string }>(step).stepToken,
+      })
+      .expect(200);
+    refreshToken = readData(second).refreshToken;
+    await profile(first.accessToken).expect(401);
+    await postRefresh(first.refreshToken).expect(401);
+    await profile(readData(second).accessToken).expect(200);
+    const live = await prisma.refreshToken.count({
+      where: { userId, revoked: false },
+    });
+    expect(live).toBe(1);
+  });
+
+  it('concurrent sign-ins leave a single usable customer session', async () => {
+    const account = await prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+    });
+    const auth = app.get(AuthService);
+    const pairs = await Promise.all(
+      Array.from({ length: 4 }, () => auth.completeSignIn(account)),
+    );
+    const profiles = await Promise.all(
+      pairs.map(({ accessToken }) =>
+        request(app.getHttpServer())
+          .get('/api/users/me')
+          .set('Authorization', 'Bearer ' + accessToken),
+      ),
+    );
+    expect(profiles.map((response) => response.status).sort()).toEqual([
+      200, 401, 401, 401,
+    ]);
+    const winner = profiles.findIndex((response) => response.status === 200);
+    const rotated = await postRefresh(pairs[winner].refreshToken).expect(200);
+    refreshToken = readData(rotated).refreshToken;
+    await request(app.getHttpServer())
+      .get('/api/users/me')
+      .set('Authorization', 'Bearer ' + readData(rotated).accessToken)
+      .expect(200);
+    await expect(
+      prisma.refreshToken.count({ where: { userId, revoked: false } }),
+    ).resolves.toBe(1);
   });
 
   it('logout then refresh: 401', async () => {

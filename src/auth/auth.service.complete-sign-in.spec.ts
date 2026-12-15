@@ -35,17 +35,26 @@ function makeUser(overrides: Partial<User> = {}): User {
   } as User;
 }
 
-// Same provider boilerplate as auth.service.spec.ts, copied rather than
-// shared so that spec stays byte-identical.
 describe('AuthService — completeSignIn (shared sign-in tail)', () => {
   let service: AuthService;
-  let prisma: { refreshToken: { create: jest.Mock } };
+  let sessions: { revokeAll: jest.Mock; disconnectUser: jest.Mock };
+  let prisma: { $transaction: jest.Mock; refreshToken: { create: jest.Mock } };
   let trackingService: { startSession: jest.Mock; fireAndForget: jest.Mock };
 
   beforeEach(async () => {
     jest.clearAllMocks();
 
-    prisma = { refreshToken: { create: jest.fn().mockResolvedValue({}) } };
+    sessions = {
+      revokeAll: jest.fn().mockResolvedValue(Date.now()),
+      disconnectUser: jest.fn(),
+    };
+    prisma = {
+      $transaction: jest.fn(),
+      refreshToken: { create: jest.fn().mockResolvedValue({}) },
+    };
+    prisma.$transaction.mockImplementation(
+      (run: (tx: typeof prisma) => Promise<unknown>) => run(prisma),
+    );
     trackingService = {
       startSession: jest.fn().mockResolvedValue(undefined),
       fireAndForget: jest.fn((_what: string, run: Promise<void>) => {
@@ -73,7 +82,7 @@ describe('AuthService — completeSignIn (shared sign-in tail)', () => {
         { provide: OtpService, useValue: {} },
         { provide: TrackingService, useValue: trackingService },
         { provide: AuditService, useValue: {} },
-        { provide: SessionRevocationService, useValue: {} },
+        { provide: SessionRevocationService, useValue: sessions },
       ],
     }).compile();
 
@@ -95,6 +104,28 @@ describe('AuthService — completeSignIn (shared sign-in tail)', () => {
     });
     expect(prisma.refreshToken.create).toHaveBeenCalledTimes(1);
     expect(trackingService.startSession).toHaveBeenCalledWith('user-1');
+    expect(sessions.revokeAll).toHaveBeenCalledWith('user-1', {
+      client: prisma,
+      customerSignIn: true,
+    });
+    expect(sessions.revokeAll.mock.invocationCallOrder[0]).toBeLessThan(
+      prisma.refreshToken.create.mock.invocationCallOrder[0],
+    );
+    expect(sessions.disconnectUser).toHaveBeenCalledWith('user-1');
+  });
+
+  it('does not disconnect the previous device if the replacement fails', async () => {
+    prisma.refreshToken.create.mockRejectedValueOnce(new Error('rollback'));
+    await expect(service.completeSignIn(makeUser())).rejects.toThrow(
+      'rollback',
+    );
+    expect(sessions.disconnectUser).not.toHaveBeenCalled();
+  });
+
+  it('leaves staff sessions alone', async () => {
+    await service.completeSignIn(makeUser({ role: Role.ADMIN }));
+    expect(sessions.revokeAll).not.toHaveBeenCalled();
+    expect(sessions.disconnectUser).not.toHaveBeenCalled();
   });
 
   it.each([UserStatus.SUSPENDED, UserStatus.BANNED])(

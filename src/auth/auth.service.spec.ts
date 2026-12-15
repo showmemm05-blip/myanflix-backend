@@ -715,6 +715,9 @@ describe('AuthService — session tracking on sign-in', () => {
         {
           provide: PrismaService,
           useValue: {
+            $transaction: jest.fn((run: (tx: unknown) => Promise<unknown>) =>
+              run({ refreshToken: { create: jest.fn() } }),
+            ),
             refreshToken: { create: jest.fn().mockResolvedValue({}) },
           },
         },

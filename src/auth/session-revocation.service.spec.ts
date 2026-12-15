@@ -35,6 +35,27 @@ describe('SessionRevocationService (H-21)', () => {
     service = module.get(SessionRevocationService);
   });
 
+  it('separates simultaneous customer sign-ins even at identical clock times', async () => {
+    const now = jest.spyOn(Date, 'now').mockReturnValue(1000);
+    try {
+      const account = {
+        role: 'USER',
+        status: 'ACTIVE',
+        sessionsRevokedAt: new Date(1001),
+      };
+      prisma.$queryRaw.mockResolvedValueOnce([account]);
+      const cutoff = await service.revokeAll('user-1', {
+        customerSignIn: true,
+      });
+      expect(isAccessTokenRevoked({ ims: 1001 }, new Date(cutoff))).toBe(true);
+      expect(isAccessTokenRevoked({ ims: cutoff }, new Date(cutoff))).toBe(
+        false,
+      );
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it('revokes every live refresh token and stamps sessionsRevokedAt', async () => {
     const before = Date.now();
     await service.revokeAll('user-1');
