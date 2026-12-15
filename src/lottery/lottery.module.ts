@@ -1,3 +1,8 @@
+import {
+  LuckyController,
+  LuckyAdminController,
+} from '../lucky-draw/lucky.controller';
+import { LuckyService } from '../lucky-draw/lucky.service';
 import { Module } from '@nestjs/common';
 import { MinioService } from '../common/storage/minio.service';
 import { RealtimeModule } from '../realtime/realtime.module';
@@ -67,6 +72,8 @@ import { LotteryResultsService } from './results/lottery-results.service';
 @Module({
   imports: [RolesModule, WalletModule, RealtimeModule],
   controllers: [
+    LuckyController,
+    LuckyAdminController,
     LotteryDreamsController,
     LotteryDreamsAdminController,
     LotteryDrawsController,
@@ -83,6 +90,7 @@ import { LotteryResultsService } from './results/lottery-results.service';
     LotteryClaimsAdminController,
   ],
   providers: [
+    LuckyService,
     LotteryDreamsService,
     LotterySettingsService,
     LotteryDrawsService,

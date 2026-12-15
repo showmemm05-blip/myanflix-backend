@@ -341,6 +341,7 @@ enum AuditCategory {
 // ---------------------------------------------------------------------------
 
 model User {
+  luckyPurchases LuckyPurchase[]
   offlineDownloads OfflineDownload[]
   id          String     @id @default(uuid())
   username    String     @unique
@@ -422,6 +423,7 @@ model User {
   notifications                       Notification[]
   paymentAccountsCreated              PaymentAccount[]            @relation("PaymentAccountCreatedBy")
   paymentAccountsUpdated              PaymentAccount[]            @relation("PaymentAccountUpdatedBy")
+  walletRequestReceipts               WalletRequestReceipt[]
   withdrawals                         Withdrawal[]
   withdrawalApprovals                 Withdrawal[]                @relation("WithdrawalApprovals")
   financeSettingsUpdates              FinanceSettings[]           @relation("FinanceSettingsUpdatedBy")
@@ -1358,6 +1360,7 @@ model Wallet {
 }
 
 model Transaction {
+  luckyPurchase LuckyPurchase?
   id        String            @id @default(uuid())
   userId    String
   type      TransactionType
@@ -1712,13 +1715,14 @@ model WithdrawalPayoutPreparation {
   state             String
   reason            String?
   attemptId         String @unique
-  receiptTxCode     String?
+  receiptTxCode     String? @unique(map: "withdrawal_payout_preparations_receiptTxCode_key")
   receiptKey        String?
   receiptOccurredAt DateTime?
+  recoveryTxCode    String?
   updatedAt         DateTime @updatedAt
 
   withdrawal     Withdrawal @relation(fields: [withdrawalId], references: [id], onDelete: Cascade)
-  paymentAccount PaymentAccount @relation(fields: [paymentAccountId], references: [id], onDelete: Cascade)
+  paymentAccount PaymentAccount @relation(fields: [paymentAccountId], references: [id], onDelete: Restrict)
 
   @@index([paymentAccountId, state, updatedAt])
   @@unique([paymentAccountId, receiptTxCode])
@@ -3088,4 +3092,70 @@ model OfflineDownload {
   @@id([userId, movieId, deviceId])
   @@index([movieId])
   @@map("offline_downloads")
+}
+
+model LuckyCampaign {
+  id String @id @default(uuid())
+  name String
+  description String
+  pictureUrl String
+  startsAt DateTime
+  endsAt DateTime
+  price Int
+  first Int
+  last Int
+  sold Int @default(0)
+  createdBy String
+  closedAt DateTime?
+  poolHash String?
+  beaconRound Int?
+  randomness String?
+  winningNumber Int?
+  drawnAt DateTime?
+  drawnBy String?
+  purchases LuckyPurchase[]
+  @@index([closedAt, endsAt])
+  @@map("lucky_campaigns")
+}
+
+model LuckyPurchase {
+  id String @id @default(uuid())
+  campaignId String
+  userId String
+  requestKey String
+  transactionId String @unique
+  createdAt DateTime @default(now())
+  campaign LuckyCampaign @relation(fields: [campaignId], references: [id], onDelete: Restrict)
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  transaction Transaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  tickets LuckyTicket[]
+  @@unique([id, campaignId])
+  @@unique([campaignId, userId, requestKey])
+  @@index([userId, campaignId])
+  @@map("lucky_purchases")
+}
+
+model LuckyTicket {
+  campaignId String
+  number Int
+  purchaseId String
+  purchase LuckyPurchase @relation(fields: [purchaseId, campaignId], references: [id, campaignId], onDelete: Restrict)
+  @@id([campaignId, number])
+  @@index([purchaseId, campaignId])
+  @@map("lucky_tickets")
+}
+
+/// A committed response to a customer money request. The key is scoped to
+/// the authenticated account and operation. No withdrawal code is recorded.
+model WalletRequestReceipt {
+  userId      String
+  operation   String
+  requestKey  String   @db.Uuid
+  requestHash String
+  response    Json
+  createdAt   DateTime @default(now())
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, operation, requestKey])
+  @@map("wallet_request_receipts")
 }

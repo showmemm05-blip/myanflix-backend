@@ -75,7 +75,7 @@ import {
 /** What made the matcher run: the phone's post, or a staff action looking back. */
 export type WithdrawalMatchTrigger = Extract<
   LinkTrigger,
-  'ingestion' | 'transfer_account_update' | 'withdrawal_approve'
+  'ingestion' | 'transfer_account_update' | 'withdrawal_approve' | 'payout_receipt_reconciliation'
 >;
 
 export interface WithdrawalMatchContext {
@@ -237,7 +237,7 @@ async function findCodedWithdrawalsForEvent(
  * the amount is equal by construction and the window is in the lookup), so
  * an earlier AMOUNT_MISMATCH / AMBIGUOUS_MATCH on it is cleared.
  */
-async function claimWithdrawal(
+export async function claimWithdrawal(
   tx: Prisma.TransactionClient,
   audit: AuditService,
   row: OpenWithdrawalRow,
@@ -299,7 +299,7 @@ async function claimWithdrawal(
     metadata: {
       ...transactionMetadata(transaction),
       trigger: auditTrigger(context, typedCode !== null),
-      matchKey: typedCode === null ? 'amount_window' : 'transaction_code',
+      matchKey: context.trigger === 'payout_receipt_reconciliation' ? 'full_bank_receipt' : typedCode === null ? 'amount_window' : 'transaction_code',
       bankTransactionId: transaction.id,
       outcome: 'matched',
       matchStatus: score.matchStatus,

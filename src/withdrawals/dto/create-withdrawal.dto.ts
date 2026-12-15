@@ -4,6 +4,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   MaxLength,
   Min,
@@ -11,6 +12,16 @@ import {
 import { normalizeCodeInput } from '../../withdrawal-code/withdrawal-code.rules';
 
 export class CreateWithdrawalDto {
+  /** Older clients omit this key. Updated clients persist one per pending intent. */
+  @IsOptional()
+  @IsUUID('4')
+  idempotencyKey?: string;
+
+  /** Reject a pending write retried by a client after switching accounts. */
+  @IsOptional()
+  @IsUUID('4')
+  requestUserId?: string;
+
   /** @Max is the Decimal(12,2) column ceiling — past it Postgres overflows (DB-007). */
   @Type(() => Number)
   @IsNumber({ maxDecimalPlaces: 2 })

@@ -333,6 +333,8 @@ export const AUDIT_ACTIONS = [
 
   define('withdrawal.approve', FINANCE, 'withdrawal'),
   define('withdrawal.reject', FINANCE, 'withdrawal'),
+  define('withdrawal.payout_receipt_recovery', FINANCE, 'withdrawal'),
+  define('withdrawal.payout_failure_confirmed', FINANCE, 'withdrawal'),
   define('withdrawal.transfer_account_update', FINANCE, 'withdrawal'),
   define('withdrawal.bank_match', FINANCE, 'withdrawal'),
   define('withdrawal.bank_screenshot_attach', FINANCE, 'withdrawal'),

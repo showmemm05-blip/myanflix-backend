@@ -10,6 +10,7 @@ import {
 } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { lockAccountStatus } from '../users/account-status-lock';
+import { runWalletRequest } from '../wallet/wallet-request';
 import { WalletService } from '../wallet/wallet.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { FinanceSettingsService } from '../finance-settings/finance-settings.service';
@@ -34,7 +35,7 @@ import {
 } from './withdrawal-admin-query';
 import type { VerificationReviewDto } from '../deposits/dto/verification-review.dto';
 import { BANK_TRANSACTION_LINK_INCLUDE } from '../bank-events/deposit-risk';
-import { payoutPreparationState } from '../bank-events/payout-preparation-state';
+import { lockPayoutWithdrawal, mayHavePaid, payoutPreparationState } from '../bank-events/payout-preparation-state';
 import {
   findWithdrawalCodeTwins,
   flagWithdrawalCodeTwins,
@@ -212,6 +213,26 @@ export class WithdrawalsService {
     );
   }
 
+  async notifyPayoutMatch(match: {
+    bankId: string;
+    created: boolean;
+    withdrawalIds: readonly string[];
+  }) {
+    try {
+      await Promise.all([
+        this.pushVerificationUpdates(match.withdrawalIds),
+        pushBankTransactionChange(
+          this.prisma,
+          this.realtimeGateway,
+          match.bankId,
+          match.created ? 'created' : 'updated',
+        ),
+      ]);
+    } catch {
+      this.logger.warn('Could not broadcast the committed payout match.');
+    }
+  }
+
   /** One row in the admin shape, read after a look-back changed it — null (logged) if the read fails. */
   private async rereadAdminRow(withdrawalId: string) {
     try {
@@ -366,27 +387,33 @@ export class WithdrawalsService {
    * nothing is held, written or announced. The code is never stored here.
    */
   async create(userId: string, dto: CreateWithdrawalDto) {
-    const { minWithdrawalAmount, maxWithdrawalAmount } =
-      await this.financeSettingsService.getLimits();
-    if (dto.amount < minWithdrawalAmount || dto.amount > maxWithdrawalAmount) {
-      throw new BadRequestException(
-        `Withdrawal amount must be between ${minWithdrawalAmount.toLocaleString('en-US')} and ${maxWithdrawalAmount.toLocaleString('en-US')} Ks`,
-      );
-    }
-
-    const wallet = await this.walletService.getByUserId(userId);
-    if (dto.amount > decimalToNumber(wallet.balance)) {
-      throw new BadRequestException(
-        'Withdrawal amount exceeds your available wallet balance',
-      );
-    }
-
-    await this.withdrawalCodeService.assertValidForWithdrawal(
+    return runWalletRequest(
+      this.prisma,
       userId,
-      dto.withdrawalCode,
-    );
+      'withdrawal',
+      dto,
+      [dto.amount, dto.accountType, dto.accountName, dto.accountNumber, dto.bankName ?? null],
+      async () => {
+        const { minWithdrawalAmount, maxWithdrawalAmount } =
+          await this.financeSettingsService.getLimits();
+        if (dto.amount < minWithdrawalAmount || dto.amount > maxWithdrawalAmount) {
+          throw new BadRequestException(
+            `Withdrawal amount must be between ${minWithdrawalAmount.toLocaleString('en-US')} and ${maxWithdrawalAmount.toLocaleString('en-US')} Ks`,
+          );
+        }
 
-    const { withdrawal, balance } = await this.prisma.$transaction(
+        const wallet = await this.walletService.getByUserId(userId);
+        if (dto.amount > decimalToNumber(wallet.balance)) {
+          throw new BadRequestException(
+            'Withdrawal amount exceeds your available wallet balance',
+          );
+        }
+
+        await this.withdrawalCodeService.assertValidForWithdrawal(
+          userId,
+          dto.withdrawalCode,
+        );
+      },
       async (tx) => {
         // H-16: an account closed while this request was in flight takes no
         // new withdrawal (see lockAccountStatus) — nor does one suspended or
@@ -408,7 +435,7 @@ export class WithdrawalsService {
             status: TransactionStatus.PENDING,
           },
         });
-        const created = await tx.withdrawal.create({
+        const withdrawal = await tx.withdrawal.create({
           data: {
             userId,
             amount: dto.amount,
@@ -423,36 +450,37 @@ export class WithdrawalsService {
             holdTransactionId: hold.id,
           },
         });
-        return { withdrawal: created, balance: held.balance };
+        return {
+          response: { ...this.toResponse(withdrawal), balanceAfter: decimalToNumber(held.balance) },
+          afterCommit: async () => {
+            const user = await this.prisma.user.findUniqueOrThrow({
+              where: { id: userId },
+              select: { username: true, displayName: true, phone: true, email: true },
+            });
+
+            this.realtimeGateway.notifyAdminsWithdrawalCreated({
+              id: withdrawal.id,
+              userId: withdrawal.userId,
+              username: user.username,
+              displayName: user.displayName,
+              phone: user.phone,
+              email: user.email,
+              amount: decimalToNumber(withdrawal.amount),
+              accountType: withdrawal.accountType,
+              accountName: withdrawal.accountName,
+              accountNumber: withdrawal.accountNumber,
+              bankName: withdrawal.bankName,
+              status: withdrawal.status,
+              createdAt: withdrawal.createdAt,
+            });
+            this.realtimeGateway.notifyUserBalanceUpdated(
+              userId,
+              decimalToNumber(held.balance),
+            );
+          },
+        };
       },
     );
-
-    const user = await this.prisma.user.findUniqueOrThrow({
-      where: { id: userId },
-      select: { username: true, displayName: true, phone: true, email: true },
-    });
-
-    this.realtimeGateway.notifyAdminsWithdrawalCreated({
-      id: withdrawal.id,
-      userId: withdrawal.userId,
-      username: user.username,
-      displayName: user.displayName,
-      phone: user.phone,
-      email: user.email,
-      amount: decimalToNumber(withdrawal.amount),
-      accountType: withdrawal.accountType,
-      accountName: withdrawal.accountName,
-      accountNumber: withdrawal.accountNumber,
-      bankName: withdrawal.bankName,
-      status: withdrawal.status,
-      createdAt: withdrawal.createdAt,
-    });
-    this.realtimeGateway.notifyUserBalanceUpdated(
-      userId,
-      decimalToNumber(balance),
-    );
-
-    return this.toResponse(withdrawal);
   }
 
   async findAllForUser(userId: string, query: WithdrawalQueryDto) {
@@ -857,8 +885,18 @@ export class WithdrawalsService {
     );
   }
 
+  private async verifyManualSettlement(tx: Prisma.TransactionClient, withdrawalId: string) {
+    const preparation = await tx.withdrawalPayoutPreparation.findUnique({
+      where: { withdrawalId }, select: { state: true },
+    });
+    if (preparation && mayHavePaid(preparation.state)) {
+      throw new ConflictException('Reconcile the bank payout before settling this withdrawal.');
+    }
+  }
+
   async approve(withdrawalId: string, admin: AuthenticatedUser) {
     const result = await this.prisma.$transaction(async (tx) => {
+      await lockPayoutWithdrawal(tx, withdrawalId);
       const withdrawal = await tx.withdrawal.findUnique({
         where: { id: withdrawalId },
       });
@@ -867,6 +905,7 @@ export class WithdrawalsService {
       if (withdrawal.userId === admin.id) {
         throw new ForbiddenException(SELF_APPROVE_WITHDRAWAL_MESSAGE);
       }
+      await this.verifyManualSettlement(tx, withdrawalId);
       return this.approveWithin(tx, withdrawal, admin);
     });
     if (!result) {
@@ -928,6 +967,7 @@ export class WithdrawalsService {
     dto: RejectWithdrawalDto,
   ) {
     const result = await this.prisma.$transaction(async (tx) => {
+      await lockPayoutWithdrawal(tx, withdrawalId);
       const withdrawal = await tx.withdrawal.findUnique({
         where: { id: withdrawalId },
       });
@@ -937,6 +977,7 @@ export class WithdrawalsService {
         throw new ForbiddenException(SELF_REJECT_WITHDRAWAL_MESSAGE);
       }
 
+      await this.verifyManualSettlement(tx, withdrawalId);
       const claim = await tx.withdrawal.updateMany({
         where: { id: withdrawalId, status: WithdrawalStatus.PENDING },
         data: {

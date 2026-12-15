@@ -132,6 +132,16 @@ scratch Postgres and the API against it; `curl -i localhost:<port>/api/health`
 → 200; `pg_ctl stop` → 503 with `"db": false`; `pg_ctl start` → 200 again,
 no API restart needed. Done 2026-10-09 on a scratch cluster.
 
+## Credential cutover after exposure
+
+From this backend directory, run `node scripts/prepare-credential-cutover.mjs` once to stage fresh credentials. The tool creates three override files in `.env.cutover/`, with directory mode 0700 and file mode 0600. Git and Docker ignore this directory. Keep the files in your secret store and merge only their named settings at cutover. The generator refuses to overwrite a previous set. Preparation leaves every service online.
+
+1. **Prepare the dependencies.** Obtain a new TMDB API credential through the provider account and stage it privately as `TMDB_API_KEY`. Inventory any separate Bank Monitor installs, PostgreSQL clients, MinIO backup clients and external deployments that share the exposed credentials. Preserve existing data volumes, bucket policies and withdrawal-code peppers.
+2. **Provision storage access.** Using your storage administrator, create the new application identity from the staged backend MinIO settings. Attach the bucket-scoped policy in the storage project's `policies/backend-media-access.json`. Substitute the configured bucket name if it differs from `movies`. Provision that bucket and its incomplete-multipart lifecycle rule with the administrator. Test the new identity with a throwaway object, including multipart upload, read and delete. Use the separate staged root password for the storage service.
+3. **Schedule the switch.** Pause Bank Monitor payout dispatch and let current attempts finish or enter reconciliation. Record pending attempt IDs, take a verified database backup and stop API writers in the maintenance window. For an existing PostgreSQL volume, change the actual application role's password with psql's interactive `\password` prompt. Changing the Compose input alone only affects initialization of a new volume. Supply credentials through private credential tooling and keep them out of command arguments and logs. [PostgreSQL psql commands](https://www.postgresql.org/docs/17/app-psql.html)
+4. **Activate the new credentials together.** Update the active backend, cache and storage settings from the staged files. Update any standalone `DATABASE_URL`, the TMDB credential, and credentials for any external clients. Recreate the services against their existing volumes. Both stream signers must use the same new value. Install the new monitor version and token before resuming it. The local launcher reads the backend token on startup. Users sign in again and request fresh playback links.
+5. **Verify and revoke.** Check API health, sign-in and refresh, a newly signed stream, the storage test object, monitor connectivity and TMDB lookup. Confirm old JWTs, stream links and machine credentials are rejected. Revoke the exposed TMDB credential through the provider and any superseded storage identities. Review account, storage and payout audit records for use during the exposure window. Keep unresolved withdrawals in bank review throughout recovery.
+
 ## Moving to the real VPS
 
 Same image, same compose file — just:

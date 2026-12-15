@@ -1047,6 +1047,16 @@ describe('WithdrawalsService', () => {
   });
 
   describe('reject', () => {
+    it.each(['DISPATCH_AUTHORIZED','RECEIPT_SAVED','READY','CHECKING','BLOCKED'])('fences manual settlement of unresolved payout state %s before touching the wallet', async (state) => {
+      prisma.withdrawal.findUnique.mockResolvedValue(makeWithdrawal({ holdTransactionId: 'held' }));
+      prisma.withdrawalPayoutPreparation.findUnique.mockResolvedValue({ state });
+      const staff = {id:'a'} as never;
+      await expect(service.reject('w', staff, {reason:'refund'})).rejects.toThrow('Reconcile');
+      await expect(service.approve('w', staff)).rejects.toThrow('Reconcile');
+      expect(walletService.creditWithinTransaction).not.toHaveBeenCalled();
+      expect(prisma.withdrawal.updateMany).not.toHaveBeenCalled();
+    });
+
     it('throws NotFoundException for an unknown withdrawal, without writing anything', async () => {
       prisma.withdrawal.findUnique.mockResolvedValue(null);
 
@@ -1424,6 +1434,7 @@ describe('WithdrawalsService — bank verification', () => {
     transaction: { create: jest.Mock };
     notification: { create: jest.Mock };
     user: { findUniqueOrThrow: jest.Mock };
+    withdrawalPayoutPreparation: { findUnique: jest.Mock };
     bankTransaction: Record<string, jest.Mock>;
     $transaction: jest.Mock;
     $queryRaw: jest.Mock;
@@ -1465,6 +1476,7 @@ describe('WithdrawalsService — bank verification', () => {
       // The stored phone notifications (bank_transactions): unlink, and the
       // parked-record look-backs of approve / the typed code (none parked
       // unless a test says so).
+      withdrawalPayoutPreparation: { findUnique: jest.fn().mockResolvedValue(null) },
       bankTransaction: {
         findUnique: jest.fn().mockResolvedValue(null),
         findMany: jest.fn().mockResolvedValue([]),
@@ -1541,9 +1553,10 @@ describe('WithdrawalsService — bank verification', () => {
 
     const result = await service.approve('withdrawal-1', admin);
 
-    // The look-back into the parked records (W2) ran once and found none.
+    // No matching SQL ran after the withdrawal settlement lock.
     expect(prisma.bankTransaction.findMany).toHaveBeenCalledTimes(1);
-    expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    expect(prisma.$queryRaw.mock.calls[0][0].join('')).toContain('FOR NO KEY UPDATE');
     expect(prisma.bankTransaction.updateMany).not.toHaveBeenCalled();
     expect(gateway).not.toHaveProperty('notifyBankMonitorsNudge');
     expect(result).toMatchObject({
@@ -2116,7 +2129,8 @@ describe('WithdrawalsService — order-independent bank matching', () => {
       },
       // Q7 — the open payout set by amount + approvedAt window, answered
       // from the literal query's bound values [amount, from, to, account, limit].
-      $queryRaw: jest.fn((sql: Prisma.Sql) => {
+      $queryRaw: jest.fn((sql: Prisma.Sql | TemplateStringsArray) => {
+        if (Array.isArray(sql) && sql.join('').includes('FOR NO KEY UPDATE')) return Promise.resolve([]);
         const [amount, from, to, account, limit] = sql.values as [
           string,
           Date,

@@ -667,6 +667,10 @@ export class RealtimeGateway
     this.server.to(userRoom(userId)).emit('notification.created', payload);
   }
 
+  notifyLuckyDrawChanged(campaignId: string): void {
+    this.server.emit('lucky-draw.changed', { campaignId });
+  }
+
   notifyUserBalanceUpdated(userId: string, balance: number): void {
     this.server.to(userRoom(userId)).emit('wallet.balanceUpdated', { balance });
   }

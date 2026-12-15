@@ -271,7 +271,8 @@ export type LinkTrigger =
   | 'deposit_create'
   | 'legacy_backfill'
   | 'transfer_account_update'
-  | 'withdrawal_approve';
+  | 'withdrawal_approve'
+  | 'payout_receipt_reconciliation';
 
 /**
  * Q-BT2 — mark the row MATCHED and point it at its deposit, by primary key,

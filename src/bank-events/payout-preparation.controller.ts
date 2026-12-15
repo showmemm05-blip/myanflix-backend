@@ -13,6 +13,9 @@ import {
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
   IsBoolean,
+  Equals,
+  IsInt,
+  Length,
   IsISO8601,
   IsOptional,
   IsString,
@@ -34,6 +37,40 @@ class ClaimPreparationDto {
   paymentAccountId!: string;
 }
 
+class MonitorClaimDto extends ClaimPreparationDto {
+  @IsOptional()
+  @IsInt()
+  protocolVersion?: number;
+}
+
+class ReceiptRecoveryDto extends ClaimPreparationDto {
+  @IsOptional()
+  @IsUUID()
+  attemptId?: string;
+}
+
+class MatchBankReceiptDto {
+  @IsUUID()
+  attemptId!: string;
+
+  @IsString()
+  @Matches(/^(?=.*\d)[a-z0-9]{6,64}$/i)
+  txCode!: string;
+}
+
+class ConfirmBankFailureDto {
+  @IsUUID()
+  attemptId!: string;
+
+  @IsString()
+  @Length(6, 120)
+  @Matches(/^\S(?:[^\r\n\x00-\x1f]*\S)$/u)
+  bankFailureReference!: string;
+
+  @Equals(true)
+  confirmedFinalFailure!: boolean;
+}
+
 class QueuePreparationDto extends ClaimPreparationDto {
   @IsString()
   @MaxLength(80)
@@ -53,6 +90,14 @@ class ReportPreparationDto {
 }
 
 class PayoutReceiptDto {
+  @IsOptional()
+  @Matches(/^\d{1,10}(?:\.\d{1,2})?$/)
+  receiptAmount?: string;
+
+  @IsOptional()
+  @Matches(/^[^\s\x00-\x1f]{1,64}$/u)
+  deviceSerial?: string;
+
   @IsString()
   @Matches(/^(?=.*\d)[a-z0-9]{6,64}$/i)
   txCode!: string;
@@ -92,7 +137,33 @@ export class AdminPayoutPreparationController {
       request.paymentAccountId,
       request.notes.trim(),
       admin.id,
-      request.retryExpired,
+    );
+  }
+  @Post('reconcile-receipt')
+  matchReceipt(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() admin: AuthenticatedUser,
+    @Body() request: MatchBankReceiptDto,
+  ) {
+    return this.preparations.matchBankReceipt(
+      id,
+      request.attemptId,
+      request.txCode,
+      admin,
+    );
+  }
+
+  @Post('confirm-failure')
+  confirmBankFailure(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser() admin: AuthenticatedUser,
+    @Body() request: ConfirmBankFailureDto,
+  ) {
+    return this.preparations.confirmBankFailure(
+      id,
+      request.attemptId,
+      request.bankFailureReference,
+      admin,
     );
   }
 }
@@ -105,14 +176,28 @@ export class MonitorPayoutPreparationController {
   constructor(private readonly preparations: PayoutPreparationService) {}
 
   @Post('claim')
-  claim(@Body() request: ClaimPreparationDto) {
-    return this.preparations.claim(request.paymentAccountId);
+  claim(@Body() request: MonitorClaimDto) {
+    return this.preparations.claim(
+      request.paymentAccountId,
+      request.protocolVersion,
+    );
   }
 
   @Post('waiting-for-receipt')
   @Header('Cache-Control', 'private, no-store')
-  waitingForReceipt(@Body() request: ClaimPreparationDto) {
-    return this.preparations.waitingForReceipt(request.paymentAccountId);
+  waitingForReceipt(@Body() request: ReceiptRecoveryDto) {
+    return this.preparations.waitingForReceipt(
+      request.paymentAccountId,
+      request.attemptId,
+    );
+  }
+
+  @Post(':attemptId/dispatch')
+  dispatch(
+    @Param('attemptId', ParseUUIDPipe) attemptId: string,
+    @Body() request: ClaimPreparationDto,
+  ) {
+    return this.preparations.dispatch(attemptId, request.paymentAccountId);
   }
 
   @Post(':attemptId/result')
@@ -142,6 +227,8 @@ export class MonitorPayoutPreparationController {
       request.txCode,
       file?.buffer,
       request.occurredAt,
+      request.receiptAmount,
+      request.deviceSerial,
     );
   }
 }

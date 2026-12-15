@@ -16,6 +16,11 @@ export class SubscriptionsController {
 
   @Post('subscribe')
   subscribe(@CurrentUser() user: AuthenticatedUser, @Body() dto: SubscribeDto) {
-    return this.subscriptionsService.subscribe(user.id, dto.planId);
+    return this.subscriptionsService.subscribe(
+      user.id,
+      dto.planId,
+      dto.idempotencyKey,
+      dto.requestUserId,
+    );
   }
 }

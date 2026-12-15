@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
 import { Role, TransactionType } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import { runWalletRequest } from '../wallet/wallet-request';
 import { WalletService } from '../wallet/wallet.service';
 import { RealtimeGateway } from '../realtime/realtime.gateway';
 import { AuditService } from '../audit/audit.service';
@@ -112,58 +113,70 @@ export class SubscriptionsService {
    * plan.durationDays-day period. Wallet debit + subscription row +
    * ledger transaction happen atomically, mirroring the old purchase flow.
    */
-  async subscribe(userId: string, planId: string) {
-    const plan = await this.prisma.subscriptionPlan.findUnique({
-      where: { id: planId },
-    });
-    if (!plan || !plan.isActive) {
-      throw new NotFoundException('Subscription plan not found');
-    }
-
-    const result = await this.prisma.$transaction(async (tx) => {
-      // The wallet as it stands after the debit. Nothing below touches the
-      // wallet again, and this transaction holds its row lock from the
-      // debit until commit, so this balance is the final one (bam-11: it
-      // used to be read a second time at the end).
-      const wallet = await this.walletService.debitWithinTransaction(
-        tx,
-        userId,
-        plan.price.toNumber(),
-      );
-
-      const now = new Date();
-      const current = await tx.userSubscription.findFirst({
-        where: { userId, expiresAt: { gt: now } },
-        orderBy: { expiresAt: 'desc' },
-      });
-      const base = current ? current.expiresAt : now;
-      const expiresAt = new Date(
-        base.getTime() + plan.durationDays * 24 * 60 * 60 * 1000,
-      );
-
-      const subscription = await tx.userSubscription.create({
-        data: { userId, planId, amount: plan.price, expiresAt },
-      });
-      await tx.transaction.create({
-        data: {
-          userId,
-          type: TransactionType.SUBSCRIPTION,
-          amount: plan.price,
-          status: 'COMPLETED',
-        },
-      });
-      return { subscription, balance: wallet.balance };
-    });
-
-    // Emitted only after commit, same as every other balance-changing flow —
-    // without this the wallet pill/balance in the UI goes stale until the
-    // user manually reloads, since a subscription purchase previously fired
-    // no real-time signal of any kind.
-    this.realtimeGateway.notifyUserBalanceUpdated(
+  async subscribe(
+    userId: string,
+    planId: string,
+    idempotencyKey?: string,
+    requestUserId?: string,
+  ) {
+    return runWalletRequest(
+      this.prisma,
       userId,
-      decimalToNumber(result.balance),
-    );
+      'subscription',
+      { idempotencyKey, requestUserId },
+      [planId],
+      async () => {
+        const plan = await this.prisma.subscriptionPlan.findUnique({
+          where: { id: planId },
+        });
+        if (!plan || !plan.isActive)
+          throw new NotFoundException('Subscription plan not found');
+        return plan;
+      },
+      async (tx, plan) => {
+        // The wallet as it stands after the debit. Nothing below touches the
+        // wallet again, and this transaction holds its row lock from the
+        // debit until commit, so this balance is the final one (bam-11: it
+        // used to be read a second time at the end).
+        const wallet = await this.walletService.debitWithinTransaction(
+          tx,
+          userId,
+          plan.price.toNumber(),
+        );
 
-    return result.subscription;
+        const now = new Date();
+        const current = await tx.userSubscription.findFirst({
+          where: { userId, expiresAt: { gt: now } },
+          orderBy: { expiresAt: 'desc' },
+        });
+        const base = current ? current.expiresAt : now;
+        const expiresAt = new Date(
+          base.getTime() + plan.durationDays * 24 * 60 * 60 * 1000,
+        );
+
+        const subscription = await tx.userSubscription.create({
+          data: { userId, planId, amount: plan.price, expiresAt },
+        });
+        await tx.transaction.create({
+          data: {
+            userId,
+            type: TransactionType.SUBSCRIPTION,
+            amount: plan.price,
+            status: 'COMPLETED',
+          },
+        });
+        return {
+          response: {
+            ...subscription,
+            balanceAfter: decimalToNumber(wallet.balance),
+          },
+          afterCommit: () =>
+            this.realtimeGateway.notifyUserBalanceUpdated(
+              userId,
+              decimalToNumber(wallet.balance),
+            ),
+        };
+      },
+    );
   }
 }

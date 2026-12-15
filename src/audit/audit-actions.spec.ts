@@ -164,6 +164,8 @@ describe('audit action catalogue', () => {
       'deposit.verification_review',
       'withdrawal.approve',
       'withdrawal.reject',
+      'withdrawal.payout_failure_confirmed',
+      'withdrawal.payout_receipt_recovery',
       'withdrawal.transfer_account_update',
       'withdrawal.bank_match',
       'withdrawal.bank_screenshot_attach',

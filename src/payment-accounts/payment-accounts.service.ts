@@ -443,7 +443,14 @@ export class PaymentAccountsService {
         'This account has bank transactions recorded against it and cannot be deleted. Deactivate it instead.',
       );
     }
-    await this.prisma.paymentAccount.delete({ where: { id } });
+    try {
+      await this.prisma.paymentAccount.delete({ where: { id } });
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2003') {
+        throw new ConflictException('This account has payment or payout records. Deactivate it instead.');
+      }
+      throw error;
+    }
     this.accountEvents.emitChanged();
     await this.audit.record({
       action: 'payment_account.delete',
