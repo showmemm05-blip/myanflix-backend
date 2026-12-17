@@ -1,7 +1,10 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { OWN_KEY_PREFIXES } from './media-taxonomy';
-import { buildFreeMovieMaster, freeMovieMasterKey } from './free-movie-playlist';
+import {
+  buildFreeMovieMaster,
+  freeMovieMasterKey,
+} from './free-movie-playlist';
 import { requestHostContext } from './request-host.context';
 import {
   isMovieHlsScope,
@@ -263,14 +266,16 @@ export class MinioService {
    * playbackUrl()/imageUrl(), originals and PDFs are never handed out.
    */
   offlineUrl(key: string, premiumExpires: Date): string {
-    const expires = Math.min(Math.floor(premiumExpires.getTime() / 1000),
-      Math.floor(Date.now() / 1000) + this.streamUrlTtlSeconds);
+    const expires = Math.min(
+      Math.floor(premiumExpires.getTime() / 1000),
+      Math.floor(Date.now() / 1000) + this.streamUrlTtlSeconds,
+    );
     return `${this.playbackBase()}/offline/${expires}/${signScope(key, expires, this.streamSigningSecret)}/${key}`;
   }
 
   signedPlaybackUrl(
     objectKey: string,
-    movie?: { tier: MoviePlaybackTier; expiresAt?: Date },
+    movie?: { tier?: MoviePlaybackTier; expiresAt?: Date },
   ): string {
     return `${this.playbackBase()}${this.signedPlaybackPath(objectKey, movie)}`;
   }
@@ -278,7 +283,7 @@ export class MinioService {
   /** Same client token without the origin, for server-side playback diagnosis. */
   signedPlaybackPath(
     objectKey: string,
-    movie?: { tier: MoviePlaybackTier; expiresAt?: Date },
+    movie?: { tier?: MoviePlaybackTier; expiresAt?: Date },
   ): string {
     const scope = scopeForKey(objectKey);
     const movieTier = isMovieHlsScope(scope) ? (movie?.tier ?? '1080p') : null;
@@ -286,7 +291,7 @@ export class MinioService {
       Math.floor(Date.now() / 1000),
       this.streamUrlTtlSeconds,
     );
-    const expires = movieTier && movie?.expiresAt
+    const expires = movie?.expiresAt
       ? Math.min(linkExpiry, Math.floor(movie.expiresAt.getTime() / 1000))
       : linkExpiry;
     const signature = signScope(
@@ -455,7 +460,8 @@ export class MinioService {
     let master = contents ?? (await readMaster());
     for (let attempt = 0; attempt < 3; attempt++) {
       const capped = buildFreeMovieMaster(master);
-      if (capped) await this.uploadBuffer(cappedKey, Buffer.from(capped, 'utf8'));
+      if (capped)
+        await this.uploadBuffer(cappedKey, Buffer.from(capped, 'utf8'));
       else await this.deleteObject(cappedKey);
 
       // A concurrent subtitle edit can replace the canonical master while
@@ -464,7 +470,9 @@ export class MinioService {
       if (latest === master) return capped !== null;
       master = latest;
     }
-    throw new Error('The movie master kept changing while syncing its free playlist');
+    throw new Error(
+      'The movie master kept changing while syncing its free playlist',
+    );
   }
 
   /**

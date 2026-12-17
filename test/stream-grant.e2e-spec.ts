@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { AppModule } from '../src/app.module';
 import { PrismaService } from '../src/prisma/prisma.service';
 import { MinioService } from '../src/common/storage/minio.service';
+import { OfflinePackageService } from '../src/videos/offline-package.service';
 import {
   AccessType,
   BookStatus,
@@ -328,6 +329,61 @@ describe('Stream grant (e2e)', () => {
 
   const api = () => request(app.getHttpServer());
 
+  it('reclaims abandoned slots, serializes devices and retains completed grants', async () => {
+    const userId = subscribedUserId;
+    const limit = configService.get<number>('OFFLINE_DOWNLOAD_LIMIT') ?? 10;
+    const deviceId = randomUUID();
+    const prepare = jest
+      .spyOn(app.get(OfflinePackageService), 'prepare')
+      .mockResolvedValue({
+        state: 'preparing',
+        preparation: { phase: 'waiting' },
+      });
+    const submit = (device: string, token = subscribedToken) =>
+      api()
+        .post('/api/downloads/' + movieId)
+        .set('Authorization', 'Bearer ' + token)
+        .send({ deviceId: device, quality: '720p' });
+    try {
+      await submit(deviceId, unsubscribedToken).expect(403);
+      await prisma.offlineDownload.createMany({
+        data: Array.from({ length: limit }, (_, i) => ({
+          userId,
+          movieId,
+          deviceId: randomUUID(),
+          pendingUntil: i === 0 ? new Date(0) : null,
+        })),
+      });
+      const replies = await Promise.all([submit(deviceId), submit(deviceId)]);
+      expect(replies.map((r) => r.status)).toEqual([201, 201]);
+      expect(await prisma.offlineDownload.count({ where: { userId } })).toBe(
+        limit,
+      );
+      await submit(randomUUID()).expect(409);
+      await prisma.offlineDownload.deleteMany({ where: { userId, deviceId } });
+      const devices = [randomUUID(), randomUUID()];
+      const race = await Promise.all(devices.map((id) => submit(id)));
+      expect(race.map((r) => r.status).sort()).toEqual([201, 409]);
+      prepare.mockResolvedValue({
+        state: 'ready',
+        bytes: 10,
+        key: 'fixture',
+        version: 'test',
+      });
+      await submit(devices[race.findIndex((r) => r.status === 201)]).expect(
+        201,
+      );
+      expect(
+        await prisma.offlineDownload.count({
+          where: { userId, pendingUntil: null },
+        }),
+      ).toBe(limit);
+    } finally {
+      prepare.mockRestore();
+      await prisma.offlineDownload.deleteMany({ where: { userId } });
+    }
+  });
+
   describe('GET /videos/:id/stream', () => {
     it('subscribed USER: 200 with a signed playlist URL and nothing unsigned anywhere', async () => {
       const res = await api()
@@ -350,7 +406,9 @@ describe('Stream grant (e2e)', () => {
         ),
       );
       expect(byId.get(bulkSubtitleId)).toMatch(
-        new RegExp(`/s/\\d+/[\\w-]+/movies/subtitles/${movieId}/myanmar\\.srt$`),
+        new RegExp(
+          `/s/\\d+/[\\w-]+/movies/subtitles/${movieId}/myanmar\\.srt$`,
+        ),
       );
 
       // Not a single plain (token-less) bucket URL in the whole payload.
@@ -359,7 +417,9 @@ describe('Stream grant (e2e)', () => {
     });
 
     it('unsubscribed USER: 200 with a capped playlist on a movie with a legacy Premium flag', async () => {
-      const exists = jest.spyOn(MinioService.prototype, 'objectExists').mockResolvedValue(true);
+      const exists = jest
+        .spyOn(MinioService.prototype, 'objectExists')
+        .mockResolvedValue(true);
       try {
         const res = await api()
           .get(`/api/videos/${movieId}/stream`)
@@ -405,18 +465,37 @@ describe('Stream grant (e2e)', () => {
 
       const body = res.body as Envelope<StreamInfo>;
       expect(body.data.playlistUrl).toMatch(
-        new RegExp(`/s/\\d+/[\\w-]+/1080p/movies/videos/${id()}/hls/master\\.m3u8$`),
+        new RegExp(
+          `/s/\\d+/[\\w-]+/1080p/movies/videos/${id()}/hls/master\\.m3u8$`,
+        ),
       );
     });
   });
 
   describe('GET /books/:id/editions/:editionId/chapters/:chapterId/pages', () => {
-    it('member: every page url is signed with the chapter scope', async () => {
+    it.each(['', '/sections', '/pages'])(
+      'blocks a free account from content %s',
+      async (suffix) => {
+        await api()
+          .get(
+            `/api/books/${bookId}/editions/${editionId}/chapters/${chapterId}${suffix}`,
+          )
+          .set('Authorization', `Bearer ${unsubscribedToken}`)
+          .expect(403);
+      },
+    );
+    it('keeps the chapter list visible to a free account', async () => {
+      await api()
+        .get(`/api/books/${bookId}/editions/${editionId}/chapters`)
+        .set('Authorization', `Bearer ${unsubscribedToken}`)
+        .expect(200);
+    });
+    it('Premium: every page url is signed with the chapter scope', async () => {
       const res = await api()
         .get(
           `/api/books/${bookId}/editions/${editionId}/chapters/${chapterId}/pages`,
         )
-        .set('Authorization', `Bearer ${unsubscribedToken}`)
+        .set('Authorization', `Bearer ${subscribedToken}`)
         .expect(200);
 
       const body = res.body as Envelope<PageItem[]>;

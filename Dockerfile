@@ -47,6 +47,7 @@ COPY --from=build --chown=nestjs:nestjs /app/dist ./dist
 COPY --chown=nestjs:nestjs package.json ./
 COPY --chown=nestjs:nestjs prisma ./prisma
 COPY --chown=nestjs:nestjs prisma.config.ts ./
+COPY --chown=nestjs:nestjs scripts/review-upload-claims.mjs ./scripts/
 
 USER nestjs
 

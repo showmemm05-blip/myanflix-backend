@@ -16,12 +16,10 @@ import { HOUSE_GENRES, HOUSE_LANGUAGES, HOUSE_TYPES } from './house-words';
  * missing file proves nothing about drift. A file that is present and
  * differs always fails.
  */
+const ROOT = join(__dirname, '..', '..', '..');
 const ADMIN_OPTIONS_PATH = join(
-  __dirname,
-  '..',
-  '..',
-  '..',
-  'admin',
+  ROOT,
+  existsSync(join(ROOT, 'myanflix-admin')) ? 'myanflix-admin' : 'admin',
   'lib',
   'constants',
   'movie-options.ts',

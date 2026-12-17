@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   ConflictException,
   Injectable,
   Logger,
@@ -1012,6 +1013,21 @@ export class BooksService {
       sectionContent: false,
     });
     return tree.flat as ChapterSummaryWithHierarchy[];
+  }
+
+  /** The catalogue stays public to members. Only reading needs Premium. */
+  async requireReader(user: {
+    id: string;
+    role: Role;
+  }): Promise<Date | undefined> {
+    if (user.role !== Role.USER) return;
+    const active = await this.prisma.userSubscription.findFirst({
+      where: { userId: user.id, expiresAt: { gt: new Date() } },
+      orderBy: { expiresAt: 'desc' },
+      select: { expiresAt: true },
+    });
+    if (!active) throw new ForbiddenException('Premium required to read books');
+    return active.expiresAt;
   }
 
   async getChapterOrThrow(

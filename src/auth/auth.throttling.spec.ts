@@ -1,3 +1,4 @@
+import { JwtService } from '@nestjs/jwt';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   Controller,
@@ -76,6 +77,7 @@ describe('Auth rate limiting', () => {
       imports: [ThrottlerModule.forRoot(buildThrottlerOptions())],
       controllers: [AuthController, PageStubController],
       providers: [
+        JwtService,
         { provide: AuthService, useValue: service },
         { provide: ConfigService, useValue: { get: (k: string) => env[k] } },
         { provide: APP_GUARD, useClass: AppThrottlerGuard },

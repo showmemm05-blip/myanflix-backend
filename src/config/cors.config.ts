@@ -96,6 +96,7 @@ export function buildCorsOptions(raw: string | undefined): CorsOptions {
   const allowed = parseCorsOrigins(raw);
   if (allowed === null) return { maxAge: CORS_PREFLIGHT_MAX_AGE_SECONDS };
   return {
+    credentials: true,
     origin: (origin, callback) =>
       callback(null, isOriginAllowed(origin, allowed)),
     maxAge: CORS_PREFLIGHT_MAX_AGE_SECONDS,

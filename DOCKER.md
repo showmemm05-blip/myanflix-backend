@@ -64,6 +64,23 @@ actually streamed. Playback URLs point at `STREAM_PUBLIC_BASE_URL`
 
 ## Health checks, start order and log rotation
 
+Run `./scripts/media-status.sh` from this directory for a read-only check
+of the API, the backend's media bucket access and the cache listener. The
+script exits with an error for an unreachable dependency. The SQL report
+shows queued, running and failed offline jobs, expired leases and slots,
+and upload locks older than two hours. A failed job can be retried on the
+next request after one minute. Workers reclaim expired leases automatically.
+Set `OFFLINE_PACKAGE_CONCURRENCY` consistently on all instances (1–4,
+default 1). Unfinished reservations expire after one hour without a poll.
+The hourly sweep retires tracked, reproducible offline copies after 31
+days of inactivity. It leaves source playlists and device copies alone.
+
+For an aged upload lock, run `./scripts/review-upload-claims.sh` first.
+Only a completed upload with matching storage evidence gets a digest.
+To release a verified stale lock, stop all upload writers, run
+`./scripts/review-upload-claims.sh --release DIGEST` with the reported
+digest, then restart the writers. An unresolved claim stays locked.
+
 `GET /api/health` asks the database (`SELECT 1`, 2 s limit): **200**
 `{ "status": "ok", "db": true }` while Postgres answers, **503**
 `{ "status": "degraded", "db": false }` when it does not (inside the usual
@@ -183,19 +200,17 @@ mobile players fetch a fresh link on their own when one answers 410.
 `CORS_ORIGINS` lists the browser origins allowed to call the API, comma-
 separated: on the real deployment, the admin's and the website's addresses,
 e.g. `CORS_ORIGINS=https://admin.example.com,https://www.example.com`. Each
-entry is scheme + host (+ port), nothing after it; a bad entry stops the
-boot with a message naming it. Left empty, **any** origin is allowed (what
-the API always did), so nothing changes until it is set. The mobile app,
-the phone-monitor and `curl` send no `Origin` header and are never affected.
-The same list governs the socket.io handshake.
+entry contains a scheme, host and optional port. Compose defaults to
+`http://localhost` on ports 3002, 3003 and 3013. Direct Node deployments
+must set the list explicitly for browser sign-in. It also governs socket.io.
 
-What the list does and does not do: it is a rule the **browser** follows,
-so it stops a web page on some other site from reading this API from a
-visitor's browser. It does not stop `curl`, a script or an attacker's own
-machine, which can send any `Origin` or none — so by itself it cannot stop
-someone who already stole a token from using it elsewhere. That protection
-comes from the admin/website hardening (security headers, CSP, a cookie-held
-refresh token), which is separate work.
+Use HTTPS and keep the API, admin and website on the same site so the
+browser can send the Strict, HttpOnly refresh cookie to `/api/auth`.
+Only loopback hosts support plain HTTP for local testing. The clients
+send credentials and `X-Myanflix-Session: cookie` on authentication
+requests. The API checks the exact origin and returns a session selector.
+Access tokens stay in memory. Mobile and the phone monitor use their
+existing authentication flows.
 
 ## Putting nginx/HTTPS in front
 

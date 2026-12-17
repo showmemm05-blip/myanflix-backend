@@ -1,4 +1,12 @@
-import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import { BrowserSessionInterceptor } from './browser-session.interceptor';
+import {
+  Body,
+  Controller,
+  HttpCode,
+  HttpStatus,
+  Post,
+  UseInterceptors,
+} from '@nestjs/common';
 import { Public } from '../common/decorators/public.decorator';
 import { ThrottleAuth } from '../common/throttling/throttling.config';
 import { AuthService } from './auth.service';
@@ -19,6 +27,7 @@ import { ResetPasswordDto } from './dto/reset-password.dto';
  * unverified accounts; no client ever called it.
  */
 @Controller('auth')
+@UseInterceptors(BrowserSessionInterceptor)
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 

@@ -203,9 +203,19 @@ export class UsersService {
    * Still one fresh read per call, never cached: that is what makes a
    * suspension or a session revocation take effect at once (H-21).
    */
-  async findAuthSubject(id: string): Promise<AuthSubject | null> {
+  async findAuthSubject(
+    id: string,
+    familyId?: string,
+  ): Promise<AuthSubject | null> {
     return this.prisma.user.findUnique({
-      where: { id },
+      where: {
+        id,
+        ...(familyId && {
+          refreshTokens: {
+            some: { familyId, revoked: false, expiresAt: { gt: new Date() } },
+          },
+        }),
+      },
       select: AUTH_SUBJECT_SELECT,
     });
   }

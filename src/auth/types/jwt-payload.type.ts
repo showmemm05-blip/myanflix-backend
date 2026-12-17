@@ -8,6 +8,7 @@ export interface JwtPayload {
    * tokens minted before H-21.
    */
   sid?: string;
+  fid?: string;
   /** Issued-at, in seconds — set by jsonwebtoken on every signed token. */
   iat?: number;
   /**
@@ -21,5 +22,6 @@ export interface JwtPayload {
 export interface RefreshPayload {
   sub: string;
   jti: string;
+  fid?: string;
   platform?: ClientPlatform;
 }

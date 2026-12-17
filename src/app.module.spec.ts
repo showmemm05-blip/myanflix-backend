@@ -1,5 +1,4 @@
 import { Test } from '@nestjs/testing';
-import { AppModule } from './app.module';
 
 /**
  * DI smoke test. MinioService has no shared module — each module that needs
@@ -45,6 +44,9 @@ describe('AppModule', () => {
   });
 
   it('resolves every provider in every module', async () => {
+    // ConfigModule validates at import time, after the fixture must be set.
+    const { AppModule } =
+      jest.requireActual<typeof import('./app.module')>('./app.module');
     const moduleRef = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();

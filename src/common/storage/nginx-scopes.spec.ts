@@ -18,13 +18,12 @@ import { NGINX_SCOPE_ALTERNATION } from './media-taxonomy';
  * tree beside it, so a missing template SKIPS with a clear message rather
  * than failing — an absent file proves nothing about drift.
  */
+const ROOT = join(__dirname, '..', '..', '..', '..');
 const TEMPLATE_PATH = join(
-  __dirname,
-  '..',
-  '..',
-  '..',
-  '..',
-  'cacheserver',
+  ROOT,
+  existsSync(join(ROOT, 'myanflix-cache-server'))
+    ? 'myanflix-cache-server'
+    : 'cacheserver',
   'nginx',
   'templates',
   'default.conf.template',
@@ -61,7 +60,7 @@ describe('nginx signed-scope alternation', () => {
     const opener = '(?<scope>';
     const expected = `${opener}${NGINX_SCOPE_ALTERNATION})/`;
     const openings: number[] = [];
-    for (let at = template.indexOf(opener); at !== -1; ) {
+    for (let at = template.indexOf(opener); at !== -1;) {
       openings.push(at);
       at = template.indexOf(opener, at + opener.length);
     }
@@ -127,8 +126,7 @@ describe('nginx token-less reach (SEC-022)', () => {
   }
 
   const evaluate = (arms: MapArm[], input: string): string =>
-    arms.find((arm) => arm.pattern === null || arm.pattern.test(input))!
-      .value;
+    arms.find((arm) => arm.pattern === null || arm.pattern.test(input))!.value;
 
   /** The directives inside `<opener> ... }`, nested `if { }` blocks included. */
   function blockBody(opener: string): string[] {
@@ -203,15 +201,27 @@ describe('nginx token-less reach (SEC-022)', () => {
     [`/movies/images/user/${ID}/1727500000000.png`, 'origin', 'origin'],
     // Movie HLS is always signed; the legacy switch still applies to audio and books.
     [`/movies/videos/${ID}/hls/master.m3u8`, 'forbidden', 'forbidden'],
-    [`/movies/videos/${ID}/hls/v-c6592c79/720p/segment_000.ts`, 'forbidden', 'forbidden'],
+    [
+      `/movies/videos/${ID}/hls/v-c6592c79/720p/segment_000.ts`,
+      'forbidden',
+      'forbidden',
+    ],
     [`/movies/audio/${ID}/hls/master.m3u8`, 'forbidden', 'origin'],
-    [`/movies/books/${ID}/${ID}/${ID}/pages/page-001.webp`, 'forbidden', 'origin'],
+    [
+      `/movies/books/${ID}/${ID}/${ID}/pages/page-001.webp`,
+      'forbidden',
+      'origin',
+    ],
     // Never servable token-less, whatever the switch says.
     [`/movies/videos/${ID}/original.mp4`, 'forbidden', 'forbidden'],
     [`/movies/audio/${ID}/original.m4a`, 'forbidden', 'forbidden'],
     [`/movies/videos/${ID}/subtitles/${ID}.srt`, 'forbidden', 'forbidden'],
     [`/movies/subtitles/${ID}/${ID}.srt`, 'forbidden', 'forbidden'],
-    [`/movies/documents/books/${ID}/${ID}/${ID}/original.pdf`, 'forbidden', 'forbidden'],
+    [
+      `/movies/documents/books/${ID}/${ID}/${ID}/original.pdf`,
+      'forbidden',
+      'forbidden',
+    ],
     [`/movies/temp/${ID}/part-source.bin`, 'forbidden', 'forbidden'],
     // A pre-roll ad is signed-only: no legacy arm ever opened ads/ token-less.
     [`/movies/ads/${ID}/v-c6592c79/video.mp4`, 'forbidden', 'forbidden'],

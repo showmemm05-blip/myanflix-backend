@@ -34,7 +34,10 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     // their normal refresh/sign-out path instead of seeing a stray 404.
     // Narrow read (no password or withdrawal-code hash), still fresh on every
     // request — never cached, see the doc comment above.
-    const user = await this.usersService.findAuthSubject(payload.sub);
+    const user = await this.usersService.findAuthSubject(
+      payload.sub,
+      ...(payload.fid ? [payload.fid] : []),
+    );
 
     if (!user || user.status !== UserStatus.ACTIVE) {
       throw new UnauthorizedException('This account is no longer active');

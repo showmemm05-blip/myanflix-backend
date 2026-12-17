@@ -11,7 +11,11 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { createHash } from 'node:crypto';
+import { ConfigService } from '@nestjs/config';
+import { Cron, Interval } from '@nestjs/schedule';
+import { PrismaService } from '../prisma/prisma.service';
+import { Prisma } from '../generated/prisma/client';
+import { randomUUID, createHash } from 'node:crypto';
 import { MinioService } from '../common/storage/minio.service';
 
 const exec = promisify(execFile);
@@ -42,39 +46,232 @@ export type PackageInput = {
 @Injectable()
 export class OfflinePackageService {
   private readonly logger = new Logger(OfflinePackageService.name);
-  private active: PackageJob | null = null;
-  private failure: { key: string; until: number } | null = null;
-  constructor(private readonly storage: MinioService) {}
+  private polling = false;
+  private readonly concurrency: number;
+  constructor(
+    private readonly storage: MinioService,
+    private readonly db: PrismaService,
+    config: ConfigService,
+  ) {
+    const limit = Number(config.get('OFFLINE_PACKAGE_CONCURRENCY') ?? 1);
+    this.concurrency =
+      Number.isInteger(limit) && limit >= 1 && limit <= 4 ? limit : 1;
+  }
 
   async prepare(input: PackageInput) {
     const version = createHash('sha256')
       .update(JSON.stringify(input))
       .digest('hex');
     const key = `videos/${input.movieId}/hls/offline/${version}.mp4`;
-    const bytes = await this.storage.objectSize(key);
-    if (bytes) return { state: 'ready' as const, key, bytes, version };
-    if (this.failure?.key === key && this.failure.until > Date.now())
+    const row = await this.db.offlinePackageJob.findUnique({ where: { key } });
+    if (row?.state === 'running' || row?.state === 'queued') {
+      return {
+        state: 'preparing' as const,
+        preparation: row.progress ?? { phase: 'waiting' },
+      };
+    }
+    if (
+      row?.state === 'failed' &&
+      row.updatedAt.getTime() > Date.now() - 60_000
+    )
       throw new ServiceUnavailableException(
         'Download preparation failed. Please retry shortly.',
       );
-    if (!this.active) {
-      const job: PackageJob = { key, progress: { phase: 'starting' } };
-      this.active = job;
-      void this.build(input, job)
-        .catch((error: unknown) => {
-          this.failure = { key, until: Date.now() + 60_000 };
-          const reason = error instanceof Error ? error.message : String(error);
-          this.logger.warn(
-            `Offline packaging failed for ${input.videoId}: ${reason}`,
-          );
-        })
-        .finally(() => {
-          this.active = null;
-        });
+    if (row?.state === 'deleting')
+      return { state: 'preparing' as const, preparation: { phase: 'waiting' } };
+
+    const bytes = await this.storage.objectSize(key);
+    // Conditional transitions keep a concurrent cleanup or worker in charge.
+    if (row) {
+      const updated = await this.db.offlinePackageJob.updateMany({
+        where: { key, state: row.state, updatedAt: row.updatedAt },
+        data: {
+          state: bytes ? 'ready' : 'queued',
+          lastUsedAt: new Date(),
+          progress: Prisma.DbNull,
+        },
+      });
+      if (!updated.count)
+        return {
+          state: 'preparing' as const,
+          preparation: { phase: 'waiting' },
+        };
+    } else {
+      const inserted = await this.db.offlinePackageJob.createMany({
+        data: [{ key, input, state: bytes ? 'ready' : 'queued' }],
+        skipDuplicates: true,
+      });
+      if (!inserted.count)
+        return {
+          state: 'preparing' as const,
+          preparation: { phase: 'waiting' },
+        };
     }
-    const preparation: Preparation =
-      this.active.key === key ? this.active.progress : { phase: 'waiting' };
-    return { state: 'preparing' as const, preparation };
+    if (bytes) return { state: 'ready' as const, key, bytes, version };
+    void this.poll();
+    return { state: 'preparing' as const, preparation: { phase: 'waiting' } };
+  }
+
+  // The transaction owns only the FIFO claim, never a connection while FFmpeg runs.
+  private claim() {
+    return this.db.$transaction(async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext('offline-workers'))`;
+      const now = new Date();
+      const busy = await tx.offlinePackageJob.count({
+        where: { state: 'running', leaseUntil: { gt: now } },
+      });
+      if (busy >= this.concurrency) return null;
+      const row = await tx.offlinePackageJob.findFirst({
+        where: {
+          OR: [
+            { state: 'queued' },
+            { state: 'running', leaseUntil: { lte: now } },
+          ],
+        },
+        orderBy: [{ createdAt: 'asc' }, { key: 'asc' }],
+      });
+      if (!row) return null;
+      const token = randomUUID();
+      const claimed = await tx.offlinePackageJob.updateMany({
+        where: {
+          key: row.key,
+          state: row.state,
+          token: row.token,
+          leaseUntil: row.leaseUntil,
+        },
+        data: {
+          state: 'running',
+          token,
+          leaseUntil: new Date(Date.now() + 120_000),
+          progress: { phase: 'starting' },
+        },
+      });
+      return claimed.count
+        ? { key: row.key, input: row.input as PackageInput, token }
+        : null;
+    });
+  }
+
+  @Interval(3000)
+  async poll() {
+    if (this.polling) return;
+    this.polling = true;
+    try {
+      for (let n = 0; n < this.concurrency; n++) {
+        const work = await this.claim();
+        if (!work) break;
+        void this.process(work).catch(() =>
+          this.logger.error('Offline worker lost database connection'),
+        );
+      }
+    } catch {
+      this.logger.warn('Offline queue unavailable. Will retry.');
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  private async process({
+    key,
+    input,
+    token,
+  }: {
+    key: string;
+    input: PackageInput;
+    token: string;
+  }) {
+    const job: PackageJob = { key, progress: { phase: 'starting' } };
+    const where = { key, token, state: 'running' };
+    const renew = async () =>
+      (
+        await this.db.offlinePackageJob.updateMany({
+          where,
+          data: {
+            leaseUntil: new Date(Date.now() + 120_000),
+            progress: job.progress,
+          },
+        })
+      ).count === 1;
+    const timer = setInterval(
+      () =>
+        void renew().catch(() => this.logger.warn('Offline heartbeat failed')),
+      5000,
+    );
+    let state = 'failed';
+    try {
+      // A crash may have happened after upload and before the database update.
+      if (!(await this.storage.objectSize(key)))
+        await this.build(input, job, renew);
+      state = 'ready';
+    } catch (error) {
+      this.logger.warn(
+        `Offline packaging failed for ${input.videoId} (${error instanceof Error ? error.name : 'error'})`,
+      );
+    } finally {
+      clearInterval(timer);
+      await this.db.offlinePackageJob.updateMany({
+        where,
+        data: {
+          state,
+          token: null,
+          leaseUntil: null,
+          progress: Prisma.DbNull,
+          lastUsedAt: new Date(),
+        },
+      });
+      void this.poll();
+    }
+  }
+
+  @Cron('17 * * * *', { waitForCompletion: true })
+  async cleanup() {
+    const now = new Date();
+    await this.db.offlineDownload.deleteMany({
+      where: { pendingUntil: { lt: now } },
+    });
+    // Only delete reproducible cached MP4s last granted over a month ago.
+    const cutoff = new Date(Date.now() - 31 * 86400_000);
+    const stale = await this.db.offlinePackageJob.findMany({
+      where: {
+        OR: [
+          { state: { in: ['ready', 'failed'] }, lastUsedAt: { lt: cutoff } },
+          { state: 'deleting', leaseUntil: { lt: now } },
+        ],
+      },
+      take: 25,
+      orderBy: { lastUsedAt: 'asc' },
+    });
+    for (const row of stale) {
+      if (
+        !/^videos\/[a-f0-9-]{36}\/hls\/offline\/[a-f0-9]{64}\.mp4$/.test(
+          row.key,
+        )
+      )
+        continue;
+      const token = randomUUID();
+      const claimed = await this.db.offlinePackageJob.updateMany({
+        where: {
+          key: row.key,
+          state: row.state,
+          updatedAt: row.updatedAt,
+          lastUsedAt: { lt: cutoff },
+        },
+        data: {
+          state: 'deleting',
+          token,
+          leaseUntil: new Date(Date.now() + 600_000),
+        },
+      });
+      if (!claimed.count) continue;
+      try {
+        await this.storage.deleteObject(row.key);
+        await this.db.offlinePackageJob.deleteMany({
+          where: { key: row.key, state: 'deleting', token },
+        });
+      } catch {
+        this.logger.warn('Offline cache cleanup will retry');
+      }
+    }
   }
 
   private async *readSegments(
@@ -106,7 +303,11 @@ export class OfflinePackageService {
     }
   }
 
-  private async build(input: PackageInput, job: PackageJob) {
+  private async build(
+    input: PackageInput,
+    job: PackageJob,
+    renew: () => Promise<boolean>,
+  ) {
     const dir = await mkdtemp(join(tmpdir(), 'myanflix-offline-'));
     try {
       const playlist = await this.storage.readText(input.playlist);
@@ -184,6 +385,7 @@ export class OfflinePackageService {
         { cwd: dir, timeout: 15 * 60_000 },
       );
       job.progress = { phase: 'uploading' };
+      if (!(await renew())) throw new Error('Lease lost');
       await this.storage.uploadFile(job.key, join(dir, 'movie.mp4'));
     } finally {
       await rm(dir, { recursive: true, force: true });

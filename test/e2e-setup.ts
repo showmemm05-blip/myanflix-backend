@@ -30,6 +30,8 @@
  * drops and recreates it, wiping _prisma_migrations (F-106).
  */
 process.env.NODE_ENV = 'test';
+// Compose accepts host:port bindings. Nest expects only an integer.
+process.env.PORT = '3001';
 process.env.THROTTLE_DISABLED = 'true';
 process.env.DATABASE_URL = e2eDatabaseUrl(
   process.env.E2E_DATABASE_URL || process.env.DATABASE_URL,

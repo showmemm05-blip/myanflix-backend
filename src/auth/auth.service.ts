@@ -477,6 +477,7 @@ export class AuthService {
         tx,
         account.sessionsRevokedAt?.getTime(),
         payload.platform ?? requestClientContext().platform,
+        payload.fid ?? payload.jti,
       );
     });
     if (!tokens) {
@@ -499,10 +500,17 @@ export class AuthService {
       return;
     }
 
-    await this.prisma.refreshToken.updateMany({
-      where: { id: payload.jti, userId: payload.sub },
-      data: { revoked: true },
+    // A refresh racing sign-out must either lose or have its successor
+    // revoked too. Keep other staff devices and newer logins independent.
+    const familyId = payload.fid ?? payload.jti;
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM users WHERE id = ${payload.sub} FOR UPDATE`;
+      await tx.refreshToken.updateMany({
+        where: { userId: payload.sub, OR: [{ familyId }, { id: payload.jti }] },
+        data: { revoked: true },
+      });
     });
+    this.sessions.disconnectFamily(familyId);
   }
 
   /**
@@ -542,6 +550,7 @@ export class AuthService {
     client: Prisma.TransactionClient | PrismaService = this.prisma,
     cutoff = 0,
     platform: ClientPlatform = requestClientContext().platform,
+    familyId: string = randomUUID(),
   ): Promise<AuthTokens> {
     // The refresh row's id doubles as the session id (`sid`) the access
     // token carries — what a self-service password change keeps signed in.
@@ -550,6 +559,7 @@ export class AuthService {
     const accessPayload: JwtPayload = {
       sub: user.id,
       sid: jti,
+      fid: familyId,
       ims: Math.max(Date.now(), cutoff),
     };
     const accessToken = await this.jwtService.signAsync(accessPayload, {
@@ -562,7 +572,12 @@ export class AuthService {
     const refreshExpiresIn = this.configService.get<string>(
       'JWT_REFRESH_EXPIRES_IN',
     )! as StringValue;
-    const refreshPayload: RefreshPayload = { sub: user.id, jti, platform };
+    const refreshPayload: RefreshPayload = {
+      sub: user.id,
+      jti,
+      platform,
+      fid: familyId,
+    };
     const refreshToken = await this.jwtService.signAsync(refreshPayload, {
       secret: this.configService.get<string>('JWT_REFRESH_SECRET'),
       expiresIn: refreshExpiresIn,
@@ -571,6 +586,7 @@ export class AuthService {
     await client.refreshToken.create({
       data: {
         id: jti,
+        familyId,
         userId: user.id,
         tokenHash: hashToken(refreshToken),
         platform,

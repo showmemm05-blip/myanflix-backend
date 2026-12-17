@@ -962,6 +962,7 @@ describe('AuthService — refresh rotation', () => {
     expect(accessPayload).toEqual({
       sub: 'user-1',
       sid: refreshPayload.jti,
+      fid: 'jti-1',
       ims: expect.any(Number),
     });
     // The millisecond issue time the revoke cutoff compares against.

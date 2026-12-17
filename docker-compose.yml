@@ -47,6 +47,7 @@ services:
       # must be listed in this block or a value in .env never reaches the
       # container — src/config/docker-compose-env.spec.ts fails when one is
       # missing (OPS-001: eight keys were, until 2026-10-09).
+      OFFLINE_PACKAGE_CONCURRENCY: ${OFFLINE_PACKAGE_CONCURRENCY:-1}
       OFFLINE_DOWNLOAD_LIMIT: ${OFFLINE_DOWNLOAD_LIMIT:-10}
       DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-}
       NODE_ENV: production
@@ -122,10 +123,9 @@ services:
       # DOCKER.md), or every visitor shares one rate-limit bucket.
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       # Browser origins allowed to call the API (comma-separated, e.g.
-      # https://admin.example.com,https://www.example.com). Empty = any
-      # origin, as before. The apps and curl send no Origin and are never
-      # affected. See DOCKER.md, "Browser origins (CORS)".
-      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      # https://admin.example.com,https://www.example.com). Compose defaults
+      # to the local websites. See DOCKER.md, "Browser origins (CORS)".
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3002,http://localhost:3003,http://localhost:3013}
       # Bearer token the phone-monitor desktop app presents on
       # POST /bank-events/* and its socket handshake. Same value as the
       # phone-monitor's config.json (myanflix.token). Empty = bank-event

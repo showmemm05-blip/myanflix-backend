@@ -14,7 +14,9 @@ import { PrismaService } from '../prisma/prisma.service';
  *   re-checks which permission rooms it belongs to.
  */
 export type AccountAccessEvent =
-  { kind: 'user'; userId: string } | { kind: 'permissions' };
+  | { kind: 'user'; userId: string }
+  | { kind: 'family'; familyId: string }
+  | { kind: 'permissions' };
 
 export interface RevokeAllOptions {
   /**
@@ -145,6 +147,10 @@ export class SessionRevocationService {
   /** Close every socket of this account (after the change committed). */
   disconnectUser(userId: string): void {
     this.subject.next({ kind: 'user', userId });
+  }
+
+  disconnectFamily(familyId: string): void {
+    this.subject.next({ kind: 'family', familyId });
   }
 
   /** A role's permissions changed: every staff socket re-checks its rooms. */

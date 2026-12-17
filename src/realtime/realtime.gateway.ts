@@ -358,6 +358,8 @@ export class RealtimeGateway
     this.accessEvents = this.sessions.events.subscribe(
       (event: AccountAccessEvent) => {
         if (event.kind === 'user') this.disconnectUser(event.userId);
+        else if (event.kind === 'family')
+          this.server?.in('session:' + event.familyId).disconnectSockets(true);
         else void this.resyncStaffRooms();
       },
     );
@@ -401,8 +403,12 @@ export class RealtimeGateway
         secret: this.configService.get<string>('JWT_SECRET'),
       });
 
+      if (payload.fid) await client.join('session:' + payload.fid);
       // Narrow read: only the columns checked here (no password hash).
-      const user = await this.usersService.findAuthSubject(payload.sub);
+      const user = await this.usersService.findAuthSubject(
+        payload.sub,
+        ...(payload.fid ? [payload.fid] : []),
+      );
       if (!user) throw new Error('User not found');
       if (user.status !== UserStatus.ACTIVE)
         throw new Error('Account is not active');

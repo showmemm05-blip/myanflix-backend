@@ -395,6 +395,7 @@ export class BooksController {
     @Param('chapterId', ParseUUIDPipe) chapterId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
+    await this.booksService.requireReader(user);
     const chapter = await this.booksService.getChapterOrThrow(
       id,
       editionId,
@@ -449,6 +450,7 @@ export class BooksController {
     @Param('chapterId', ParseUUIDPipe) chapterId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
+    await this.booksService.requireReader(user);
     const sections = await this.booksService.getSections(
       id,
       editionId,
@@ -558,6 +560,7 @@ export class BooksController {
     @Param('chapterId', ParseUUIDPipe) chapterId: string,
     @CurrentUser() user: AuthenticatedUser,
   ) {
+    const expiresAt = await this.booksService.requireReader(user);
     const pages = await this.booksService.getPages(
       id,
       editionId,
@@ -569,7 +572,7 @@ export class BooksController {
       // Signed like a stream: one chapter-scoped token shared by every page
       // in the array, so the pictures are gated by the same members-only
       // rule this route already enforces instead of being public by key.
-      url: this.minioService.signedPlaybackUrl(page.imageKey),
+      url: this.minioService.signedPlaybackUrl(page.imageKey, { expiresAt }),
       width: page.width,
       height: page.height,
     }));

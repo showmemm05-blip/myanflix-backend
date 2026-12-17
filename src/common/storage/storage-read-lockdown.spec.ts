@@ -23,9 +23,14 @@ import { join } from 'node:path';
  * visible: the backend can be checked out on its own.
  */
 const ROOT = join(__dirname, '..', '..', '..', '..');
+const storageFolder = existsSync(join(ROOT, 'myanflix-storage-server'))
+  ? 'myanflix-storage-server'
+  : 'storage-server';
 const CACHE_TEMPLATE = join(
   ROOT,
-  'cacheserver',
+  existsSync(join(ROOT, 'myanflix-cache-server'))
+    ? 'myanflix-cache-server'
+    : 'cacheserver',
   'nginx',
   'templates',
   'default.conf.template',
@@ -33,13 +38,13 @@ const CACHE_TEMPLATE = join(
 const POLICIES = {
   production: join(
     ROOT,
-    'storage-server',
+    storageFolder,
     'policies',
     'movies-read-from-cache.json',
   ),
   local: join(
     ROOT,
-    'storage-server',
+    storageFolder,
     'policies',
     'movies-read-from-cache.local.json',
   ),
@@ -225,12 +230,22 @@ describe('cache server → storage request headers', () => {
     },
   );
 
-  it('sets no proxy_set_header inside a location (that would drop the inherited ones)', () => {
-    // nginx inherits proxy_set_header only into a block that defines none of
-    // its own — one header set in a location silently discards the blanks.
-    const inLocations = directives
-      .slice(firstLocation)
-      .filter((d) => d.startsWith('proxy_set_header'));
-    expect(inLocations).toEqual([]);
+  it('preserves all server headers when slicing offline downloads', () => {
+    // A location with even one proxy_set_header inherits none from the server.
+    // Only the offline handler needs to supply its own Range header.
+    const headers = (lines: string[]) =>
+      lines.filter((line) => line.startsWith('proxy_set_header '));
+    const required = headers(directives.slice(0, firstLocation));
+    const starts = directives.flatMap((line, i) =>
+      line.startsWith('location ') ? [i] : [],
+    );
+    for (const [index, start] of starts.entries()) {
+      const block = directives.slice(start, starts[index + 1]);
+      const offline = block[0].startsWith('location ~ "^/offline/');
+      const expected = offline
+        ? [...required, 'proxy_set_header Range $slice_range;']
+        : [];
+      expect(headers(block).sort()).toEqual(expected.sort());
+    }
   });
 });

@@ -1,3 +1,5 @@
+import { JwtService } from '@nestjs/jwt';
+import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
@@ -30,6 +32,8 @@ describe('AuthController — M-20: no public username sign-up', () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
       controllers: [AuthController],
       providers: [
+        JwtService,
+        { provide: ConfigService, useValue: {get: () => undefined} },
         { provide: AuthService, useValue: service },
         { provide: APP_FILTER, useClass: AllExceptionsFilter },
       ],

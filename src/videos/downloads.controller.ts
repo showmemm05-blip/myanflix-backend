@@ -36,8 +36,17 @@ export class DownloadsController {
   @Get('me')
   async list(@CurrentUser() user: AuthenticatedUser) {
     const items = await this.db.offlineDownload.findMany({
-      where: { userId: user.id },
-      select: { movieId: true, deviceId: true },
+      where: {
+        userId: user.id,
+        OR: [{ pendingUntil: null }, { pendingUntil: { gt: new Date() } }],
+      },
+      select: {
+        movieId: true,
+        deviceId: true,
+        createdAt: true,
+        movie: { select: { title: true } },
+      },
+      orderBy: { createdAt: 'desc' },
     });
     return {
       items,
@@ -114,13 +123,25 @@ export class DownloadsController {
       const existing = await tx.offlineDownload.findUnique({
         where: { userId_movieId_deviceId: identity },
       });
+      const pendingUntil = new Date(Date.now() + 60 * 60_000);
+      if (existing?.pendingUntil) {
+        await tx.offlineDownload.updateMany({
+          where: identity,
+          data: { pendingUntil },
+        });
+      }
       if (!existing) {
+        await tx.offlineDownload.deleteMany({
+          where: { userId: user.id, pendingUntil: { lte: new Date() } },
+        });
         const used = await tx.offlineDownload.count({
           where: { userId: user.id },
         });
         if (used >= (this.config.get<number>('OFFLINE_DOWNLOAD_LIMIT') ?? 10))
           throw new ConflictException('Download limit reached');
-        await tx.offlineDownload.create({ data: identity });
+        await tx.offlineDownload.create({
+          data: { ...identity, pendingUntil },
+        });
       }
       return subscription.expiresAt;
     });
@@ -147,17 +168,33 @@ export class DownloadsController {
           userId_movieId_deviceId: { userId: user.id, movieId, deviceId },
         },
       });
-      if (!reserved || expiresAt.getTime() <= Date.now())
+      if (
+        !reserved ||
+        (reserved.pendingUntil &&
+          reserved.pendingUntil.getTime() <= Date.now()) ||
+        expiresAt.getTime() <= Date.now()
+      )
         throw new ConflictException(
           'Download reservation is no longer active.',
         );
       if (product.state === 'preparing') return { ...product, expiresAt };
+      const current = await tx.userSubscription.findFirst({
+        where: { userId: user.id, expiresAt: { gt: new Date() } },
+        orderBy: { expiresAt: 'desc' },
+        select: { expiresAt: true },
+      });
+      if (!current) throw new ForbiddenException('Premium required');
+      if (reserved.pendingUntil)
+        await tx.offlineDownload.updateMany({
+          where: { userId: user.id, movieId, deviceId },
+          data: { pendingUntil: null },
+        });
       return {
         state: 'ready',
-        expiresAt,
+        expiresAt: current.expiresAt,
         bytes: product.bytes,
         version: product.version,
-        url: this.storage.offlineUrl(product.key, expiresAt),
+        url: this.storage.offlineUrl(product.key, current.expiresAt),
       };
     });
   }

@@ -514,6 +514,8 @@ model AppRolePermission {
 /// Server-side record of issued refresh tokens so /auth/logout can revoke a
 /// session instead of only relying on short-lived access tokens expiring.
 model RefreshToken {
+  familyId String?
+  @@index([userId, familyId, revoked])
   platform ClientPlatform?
   id        String   @id @default(uuid())
   userId    String
@@ -3102,7 +3104,25 @@ model AdSettings {
   @@map("ad_settings")
 }
 
+model OfflinePackageJob {
+  key String @id
+  input Json
+  state String @default("queued")
+  progress Json?
+  token String?
+  leaseUntil DateTime?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+  lastUsedAt DateTime @default(now())
+  @@index([state, createdAt])
+  @@index([state, lastUsedAt])
+  @@map("offline_package_jobs")
+}
+
 model OfflineDownload {
+  createdAt DateTime @default(now())
+  pendingUntil DateTime?
+  @@index([pendingUntil])
   userId String
   movieId String
   deviceId String
