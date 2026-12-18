@@ -217,6 +217,7 @@ describe('SeriesController — publish/unpublish gate (F11)', () => {
           sort: 'newest',
         }),
         Role.SUPER_ADMIN,
+        'admin-1',
       );
     });
 
@@ -228,6 +229,7 @@ describe('SeriesController — publish/unpublish gate (F11)', () => {
       expect(seriesService.findAll).toHaveBeenCalledWith(
         expect.objectContaining({ genres: ['Drama', 'Action'] }),
         expect.anything(),
+        'admin-1',
       );
     });
 
@@ -343,6 +345,7 @@ describe('SeriesController — guest catalogue (@OptionalAuth)', () => {
     expect(seriesService.findAll).toHaveBeenCalledWith(
       expect.anything(),
       Role.USER,
+      undefined,
     );
   });
 
@@ -388,6 +391,7 @@ describe('SeriesController — guest catalogue (@OptionalAuth)', () => {
     expect(seriesService.findAll).toHaveBeenCalledWith(
       expect.anything(),
       Role.ADMIN,
+      'admin-1',
     );
   });
 

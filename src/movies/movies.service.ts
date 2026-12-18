@@ -35,6 +35,11 @@ import type { MovieQualitySource } from './dto/movie-response.dto';
 import type { CreateMovieDto } from './dto/create-movie.dto';
 import type { UpdateMovieDto } from './dto/update-movie.dto';
 import { MovieSort, type MovieQueryDto } from './dto/movie-query.dto';
+import {
+  recentSearchTerms,
+  recommendationScore,
+  recommendationSelect,
+} from './catalog-recommendations';
 import { buildRecommendationWeights } from './movie-recommendation-weights';
 
 /**
@@ -359,16 +364,8 @@ export class MoviesService {
   async getRecommendations(userId: string, query: PaginationQueryDto) {
     const { page = 1, limit = 20 } = query;
     const where = buildMovieWhere({}, Role.USER);
-    const select = {
-      id: true,
-      title: true,
-      country: true,
-      language: true,
-      genre: true,
-      categories: { select: { id: true } },
-    } satisfies Prisma.MovieSelect;
-
-    const [watches, searches] = await Promise.all([
+    const select = recommendationSelect;
+    const [watches, terms] = await Promise.all([
       this.prisma.watchHistory.findMany({
         where: {
           userId,
@@ -379,16 +376,8 @@ export class MoviesService {
         take: 16,
         select: { progress: true, movie: { select } },
       }),
-      this.prisma.searchQuery.findMany({
-        where: { userId },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        take: 60,
-        select: { normalizedTerm: true },
-      }),
+      recentSearchTerms(this.prisma, userId),
     ]);
-    const terms = [
-      ...new Set(searches.map(({ normalizedTerm }) => normalizedTerm)),
-    ].slice(0, 12);
     const [searchMovies, facets] = terms.length
       ? await Promise.all([
           this.prisma.movie.findMany({
@@ -411,25 +400,15 @@ export class MoviesService {
       [
         this.prisma.$queryRaw<{ id: string }[]>`
         WITH preferences AS (SELECT ${JSON.stringify(weights)}::jsonb AS weights)
-        SELECT movie.id
-        FROM movies AS movie
+        SELECT candidate.id
+        FROM movies AS candidate
         CROSS JOIN preferences
         LEFT JOIN watch_history AS watched
-          ON watched."movieId" = movie.id
+          ON watched."movieId" = candidate.id
           AND watched."userId" = ${userId}
           AND (watched.progress > 0 OR watched."lastPosition" > 0)
-        WHERE movie.status = 'PUBLISHED' AND movie."seriesId" IS NULL
-        ORDER BY (watched."movieId" IS NOT NULL), (
-          COALESCE((weights -> 'countries' ->> LOWER(BTRIM(movie.country)))::double precision, 0)
-          + COALESCE((weights -> 'languages' ->> LOWER(BTRIM(movie.language)))::double precision, 0)
-          + COALESCE((weights -> 'genres' ->> LOWER(BTRIM(movie.genre)))::double precision, 0)
-          + COALESCE((weights -> 'titles' ->> movie.id)::double precision, 0)
-          + CASE WHEN weights -> 'categories' <> '{}'::jsonb THEN COALESCE((
-              SELECT MAX((weights -> 'categories' ->> LOWER(relation."A"))::double precision)
-              FROM "_CategoryToMovie" AS relation
-              WHERE relation."B" = movie.id
-            ), 0) ELSE 0 END
-        ) DESC, movie."createdAt" DESC, movie.id DESC
+        WHERE candidate.status = 'PUBLISHED' AND candidate."seriesId" IS NULL
+        ORDER BY (watched."movieId" IS NOT NULL), ${recommendationScore('movie')} DESC, candidate."createdAt" DESC, candidate.id DESC
         LIMIT ${limit} OFFSET ${Math.min((page - 1) * limit, Number.MAX_SAFE_INTEGER)}
       `,
         this.prisma.movie.count({ where }),

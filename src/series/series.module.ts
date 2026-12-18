@@ -2,11 +2,12 @@ import { Module } from '@nestjs/common';
 import { MinioService } from '../common/storage/minio.service';
 import { StorageService } from '../common/storage/storage.service';
 import { RolesModule } from '../roles/roles.module';
+import { TrackingModule } from '../tracking/tracking.module';
 import { SeriesController } from './series.controller';
 import { SeriesService } from './series.service';
 
 @Module({
-  imports: [RolesModule],
+  imports: [RolesModule, TrackingModule],
   controllers: [SeriesController],
   // MinioService has no shared module — provided per-module, the same way
   // VideosModule/FinanceModule already do it. Needed here so persisted

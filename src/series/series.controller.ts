@@ -3,6 +3,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   ParseIntPipe,
   ParseUUIDPipe,
@@ -14,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { OptionalAuth } from '../common/decorators/optional-auth.decorator';
+import { PaginationQueryDto } from '../common/dto/pagination-query.dto';
 import { MinioService } from '../common/storage/minio.service';
 import type { AuthenticatedUser } from '../auth/types/authenticated-user.type';
 import { Role, SeriesStatus } from '../generated/prisma/client';
@@ -57,7 +59,16 @@ export class SeriesController {
     @CurrentUser() user?: AuthenticatedUser,
   ) {
     const viewerRole = user?.role ?? Role.USER;
-    return this.seriesService.findAll(query, viewerRole);
+    return this.seriesService.findAll(query, viewerRole, user?.id);
+  }
+
+  @Get('recommendations')
+  @Header('Cache-Control', 'private, no-store')
+  getRecommendations(
+    @Query() query: PaginationQueryDto,
+    @CurrentUser() user: AuthenticatedUser,
+  ) {
+    return this.seriesService.getRecommendations(user.id, query);
   }
 
   /**

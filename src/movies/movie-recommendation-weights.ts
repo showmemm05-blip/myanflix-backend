@@ -42,7 +42,7 @@ export function buildRecommendationWeights(
   watches: readonly { progress: number; movie: MovieSignal }[],
   searchTerms: readonly string[],
   searchMovies: readonly (MovieSignal & { title: string })[],
-  facets?: MovieFacets,
+  facets?: Pick<MovieFacets, 'countries' | 'languages' | 'genres'>,
 ) {
   const weights = {
     countries: new Map<string, number>(),

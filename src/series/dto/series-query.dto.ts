@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   IsArray,
   IsEnum,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -48,6 +49,11 @@ export class SeriesQueryDto extends PaginationQueryDto {
   @IsString()
   @MaxLength(200)
   search?: string;
+
+  /** Combined search already records the term through the movies request. */
+  @IsOptional()
+  @IsIn(['combined', 'preview'])
+  searchContext?: 'combined' | 'preview';
 
   /** OR within the facet — values come from GET /series/facets. */
   @IsOptional()

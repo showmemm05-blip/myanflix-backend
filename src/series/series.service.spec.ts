@@ -14,6 +14,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { MinioService } from '../common/storage/minio.service';
 import { StorageService } from '../common/storage/storage.service';
 import { AuditService } from '../audit/audit.service';
+import { TrackingService } from '../tracking/tracking.service';
 import {
   AccessType,
   MovieStatus,
@@ -107,6 +108,7 @@ describe('SeriesService', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         SeriesService,
+        { provide: TrackingService, useValue: {} },
         { provide: PrismaService, useValue: prisma },
         { provide: MinioService, useValue: minioService },
         // The REAL key builder, so the delete assertions below pin the
@@ -1346,7 +1348,9 @@ describe('SeriesService', () => {
                 { genre: 'Drama', _count: 1 },
                 { genre: 'Action', _count: 2 },
               ]
-            : [{ language: 'Burmese', _count: 3 }],
+            : by[0] === 'country'
+              ? [{ country: 'Myanmar', _count: 3 }]
+              : [{ language: 'Burmese', _count: 3 }],
         ),
       );
       prisma.series.aggregate.mockResolvedValue({
@@ -1364,6 +1368,7 @@ describe('SeriesService', () => {
           { value: 'Drama', count: 1 },
         ],
         languages: [{ value: 'Burmese', count: 3 }],
+        countries: [{ value: 'Myanmar', count: 3 }],
         years: { min: 2015, max: 2026 },
       });
       for (const call of prisma.series.groupBy.mock.calls) {

@@ -9,6 +9,14 @@ import {
   type Series,
 } from '../generated/prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
+import type { PaginationQueryDto } from '../common/dto/pagination-query.dto';
+import { TrackingService } from '../tracking/tracking.service';
+import {
+  recentSearchTerms,
+  recommendationScore,
+  recommendationSelect,
+} from '../movies/catalog-recommendations';
+import { buildRecommendationWeights } from '../movies/movie-recommendation-weights';
 import {
   CATALOG_INCLUDE,
   statusDerivedAuditAction,
@@ -65,6 +73,7 @@ const SERIES_INCLUDE = {
 export interface SeriesFacets {
   genres: FacetValue[];
   languages: FacetValue[];
+  countries: FacetValue[];
   years: { min: number; max: number } | null;
 }
 
@@ -208,6 +217,7 @@ export class SeriesService {
     private readonly minioService: MinioService,
     private readonly storageService: StorageService,
     private readonly audit: AuditService,
+    private readonly trackingService: TrackingService,
   ) {}
 
   /**
@@ -231,7 +241,7 @@ export class SeriesService {
     return toSeriesResponse(series, (url) => this.minioService.imageUrl(url));
   }
 
-  async findAll(query: SeriesQueryDto, viewerRole: Role) {
+  async findAll(query: SeriesQueryDto, viewerRole: Role, viewerId?: string) {
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
     const search = query.search?.trim() || undefined;
@@ -269,6 +279,33 @@ export class SeriesService {
       ]);
     }
 
+    if (
+      viewerId &&
+      viewerRole === Role.USER &&
+      page === 1 &&
+      search &&
+      !query.searchContext
+    ) {
+      this.trackingService.fireAndForget(
+        'search',
+        this.trackingService.recordSearch({
+          term: search,
+          resultCount: total,
+          userId: viewerId,
+          viewerRole,
+        }),
+      );
+    }
+
+    return this.listPage(items, total, page, limit);
+  }
+
+  private listPage(
+    items: SeriesListRow[],
+    total: number,
+    page: number,
+    limit: number,
+  ) {
     return {
       items: items.map(({ _count, ...series }) => ({
         ...this.withImageUrls(series),
@@ -278,6 +315,100 @@ export class SeriesService {
       page,
       limit,
     };
+  }
+
+  async getRecommendations(userId: string, query: PaginationQueryDto) {
+    const { page = 1, limit = 20 } = query;
+    const published = { status: MovieStatus.PUBLISHED };
+    const where = {
+      status: SeriesStatus.PUBLISHED,
+      episodes: { some: published },
+    } satisfies Prisma.SeriesWhereInput;
+
+    // One taste signal per show, even after watching an entire season.
+    const [recent, terms] = await Promise.all([
+      this.prisma.$queryRaw<{ id: string; progress: number }[]>`
+        SELECT episode."seriesId" AS id, MAX(history.progress) AS progress
+        FROM watch_history AS history
+        JOIN movies AS episode ON episode.id = history."movieId"
+        JOIN series AS parent ON parent.id = episode."seriesId"
+        WHERE history."userId" = ${userId}
+          AND (history.progress > 0 OR history."lastPosition" > 0)
+          AND parent.status = 'PUBLISHED' AND episode.status = 'PUBLISHED'
+        GROUP BY episode."seriesId"
+        ORDER BY MAX(history."updatedAt") DESC, episode."seriesId" DESC
+        LIMIT 16
+      `,
+      recentSearchTerms(this.prisma, userId),
+    ]);
+    const [signals, facets] = await Promise.all([
+      recent.length || terms.length
+        ? this.prisma.series.findMany({
+            where: {
+              ...where,
+              OR: [
+                { id: { in: recent.map(({ id }) => id) } },
+                { title: { in: terms, mode: 'insensitive' } },
+              ],
+            },
+            select: recommendationSelect,
+          })
+        : undefined,
+      terms.length ? this.getFacets() : undefined,
+    ]);
+    const byId = new Map(signals?.map((item) => [item.id, item] as const));
+    const watches = recent.flatMap(({ id, progress }) => {
+      const movie = byId.get(id);
+      return movie ? [{ movie, progress }] : [];
+    });
+    const weights = buildRecommendationWeights(
+      watches,
+      terms,
+      signals ?? [],
+      facets,
+    );
+
+    // All watched shows sort last, including those outside the recent taste
+    // window. Group before joining so multiple episodes never repeat a show.
+    return this.prisma.$transaction(
+      async (tx) => {
+        const ranked = await tx.$queryRaw<{ id: string }[]>`
+        WITH preferences AS (SELECT ${JSON.stringify(weights)}::jsonb AS weights),
+        watched AS (
+          SELECT DISTINCT episode."seriesId"
+          FROM watch_history AS history
+          JOIN movies AS episode ON episode.id = history."movieId"
+          WHERE history."userId" = ${userId} AND episode."seriesId" IS NOT NULL
+            AND (history.progress > 0 OR history."lastPosition" > 0)
+        )
+        SELECT candidate.id FROM series AS candidate
+        CROSS JOIN preferences
+        LEFT JOIN watched ON watched."seriesId" = candidate.id
+        WHERE candidate.status = 'PUBLISHED'
+          AND EXISTS (SELECT 1 FROM movies e WHERE e."seriesId" = candidate.id AND e.status = 'PUBLISHED')
+        ORDER BY (watched."seriesId" IS NOT NULL), ${recommendationScore('series')} DESC,
+          candidate."createdAt" DESC, candidate.id DESC
+        LIMIT ${limit} OFFSET ${Math.min((page - 1) * limit, Number.MAX_SAFE_INTEGER)}
+      `;
+        const total = await tx.series.count({ where });
+        if (!ranked.length) return this.listPage([], total, page, limit);
+        const shows = await tx.series.findMany({
+          where: { ...where, id: { in: ranked.map(({ id }) => id) } },
+          include: {
+            ...SERIES_INCLUDE,
+            _count: { select: { episodes: { where: published } } },
+          },
+        });
+        const rows = new Map(shows.map((show) => [show.id, show]));
+        return this.listPage(
+          ranked.map(({ id }) => rows.get(id)!),
+          total,
+          page,
+          limit,
+        );
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
   }
 
   /**
@@ -351,9 +482,8 @@ export class SeriesService {
   /**
    * DB-derived filter options over PUBLISHED series — the series mirror of
    * MoviesService.getFacets (same public-set rule, same 60s in-memory TTL,
-   * same "admin edits surface within a minute" trade-off). Series carry no
-   * director/country/ageRating columns in v1, so those facets simply do not
-   * exist here.
+   * same "admin edits surface within a minute" trade-off). Country names
+   * are also used to recognise searches like "Korean" in recommendations.
    */
   async getFacets(): Promise<SeriesFacets> {
     const now = Date.now();
@@ -365,29 +495,37 @@ export class SeriesService {
 
     // Same `_count: true` + explicit orderBy shape as the movies facets —
     // display order comes from toFacetValues.
-    const [genres, languages, years] = await this.prisma.$transaction([
-      this.prisma.series.groupBy({
-        by: ['genre'],
-        where,
-        _count: true,
-        orderBy: { genre: 'asc' },
-      }),
-      this.prisma.series.groupBy({
-        by: ['language'],
-        where,
-        _count: true,
-        orderBy: { language: 'asc' },
-      }),
-      this.prisma.series.aggregate({
-        where,
-        _min: { releaseYear: true },
-        _max: { releaseYear: true },
-      }),
-    ]);
+    const [genres, languages, countries, years] =
+      await this.prisma.$transaction([
+        this.prisma.series.groupBy({
+          by: ['genre'],
+          where,
+          _count: true,
+          orderBy: { genre: 'asc' },
+        }),
+        this.prisma.series.groupBy({
+          by: ['language'],
+          where,
+          _count: true,
+          orderBy: { language: 'asc' },
+        }),
+        this.prisma.series.groupBy({
+          by: ['country'],
+          where,
+          _count: true,
+          orderBy: { country: 'asc' },
+        }),
+        this.prisma.series.aggregate({
+          where,
+          _min: { releaseYear: true },
+          _max: { releaseYear: true },
+        }),
+      ]);
 
     const data: SeriesFacets = {
       genres: toFacetValues(genres.map((g) => [g.genre, g._count])),
       languages: toFacetValues(languages.map((g) => [g.language, g._count])),
+      countries: toFacetValues(countries.map((g) => [g.country, g._count])),
       years:
         years._min.releaseYear == null || years._max.releaseYear == null
           ? null
